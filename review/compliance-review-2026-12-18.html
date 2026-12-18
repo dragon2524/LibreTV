@@ -649,6 +649,38 @@
     <p><b>无论选择哪条路径，都需同步处理品牌残留：</b>README 标题/正文/默认站名/版权署名、compose 服务名、授权机器人名称、镜像内 <code>manifest.json</code> 兜底值中的 <code>MoonTV</code> 字样。否则「授权主体是谁、许可约束哪个作品」在文本上始终不可判定。</p>
   </div>
 
+  <h3>A.6 公开信息核实（2026-12-18）与路径修订</h3>
+  <p>在仓库取证之外补查了权利人当前的公开表述，结果推翻「当前仍为 MIT」这一前提，因此对 A.5 的路径做了收敛：</p>
+  <table>
+    <thead><tr><th>对象</th><th>公开事实</th><th>影响</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>MoonTV 仓库</td>
+        <td><code>github.com/senshinya/MoonTV</code> 现仅保留一句「新仓库指路：https://github.com/MoonTechLab/LunaTV」</td>
+        <td><span class="chip ok">关键</span> 权利人<strong>公开承认 LunaTV 为其后续项目</strong>，血缘认定从"技术推断"升级为"当事人自认"。</td>
+      </tr>
+      <tr>
+        <td>LunaTV 仓库描述</td>
+        <td>「本项目采用 CC BY-NC-SA 协议，禁止任何商业化行为，任何衍生项目必须保留本项目地址并以相同协议开源」</td>
+        <td><span class="chip p0">关键</span> 当前对外许可为 <strong>CC BY-NC-SA 4.0</strong>，不再是 MIT。</td>
+      </tr>
+      <tr>
+        <td>上游 LICENSE</td>
+        <td>根目录已存在 LICENSE（20,848 B），正文为 <em>Attribution-NonCommercial-ShareAlike 4.0 International</em>；README License 段与徽章同步为 CC BY-NC-SA 4.0</td>
+        <td><span class="chip p0">关键</span> 上游许可文件、徽章、仓库描述、镜像 label 四处一致，可排除"误写"。</td>
+      </tr>
+      <tr>
+        <td>上游 CHANGELOG</td>
+        <td>v100.0.0（2025-08-26）记录「移除授权相关逻辑」「移除代码混淆」，同时许可切换为 CC</td>
+        <td><span class="chip p1">重要</span> 一机一码授权已在上游移除；本工作区快照 v3.1.2（2025-08-22）处于<strong>切换前 4 天</strong>的 MIT 期。</td>
+      </tr>
+    </tbody>
+  </table>
+  <div class="callout">
+    <p><b>对 A.5 路径的修订：</b>「补 MIT LICENSE」在<strong>快照范围内成立</strong>（v3.1.2 由权利人按 MIT 声明发布，MIT 授权不可撤回，补齐的是缺失的声明文件）；但「镜像 label 统一为 MIT」<strong>不成立</strong>——当前镜像包含 CC BY-NC-SA 期代码，标单一 MIT 属失真。故改为：仓库内容按 MIT 补齐声明，镜像 label 建议 <code>MIT AND CC-BY-NC-SA-4.0</code>，并在 NOTICE 中写明该冲突需权利人书面确认。</p>
+    <p>另需注意：CC BY-NC-SA 的「非商业性使用」与「相同方式共享」同闭源分发、一机一码在条款层面冲突，这是<strong>权利人一侧</strong>的问题，不由本仓库单方面解释或修正。</p>
+  </div>
+
   <p style="color:var(--ink-3);font-size:13px">取证说明：资产哈希、README/工作流相似度由本地脚本计算；镜像元数据与镜像内文件经 GHCR 匿名拉取（<code>ghcr.io/moontechlab/lunatv:latest</code>）后解包比对，未执行镜像、未联网运行其代码。比对产物保存在临时目录，未写入任何仓库。</p>
 </section>
 
