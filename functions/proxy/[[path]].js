@@ -116,17 +116,7 @@ export async function onRequest(context) {
         return true;
     }
 
-    // 验证鉴权（主函数调用）
-    if (!validateAuth(request, env)) {
-        return new Response('Unauthorized', { 
-            status: 401,
-            headers: {
-                'Access-Control-Allow-Origin': '*',
-                'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS',
-                'Access-Control-Allow-Headers': '*'
-            }
-        });
-    }
+    // 验证鉴权已在 onRequest 开头通过 await validateAuth 完成，此处无需重复校验
 
     // 输出调试日志 (需要设置 DEBUG: true 环境变量)
     function logDebug(message) {
