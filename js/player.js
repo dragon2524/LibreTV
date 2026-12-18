@@ -91,8 +91,18 @@ let shortcutHintTimeout = null; // 用于控制快捷键提示显示时间
 let adFilteringEnabled = true; // 默认开启广告过滤
 let progressSaveInterval = null; // 定期保存进度的计时器
 let currentVideoUrl = ''; // 记录当前实际的视频URL
+let loadingHintTimer = null; // “加载时间较长”提示的计时器
 const isWebkit = (typeof window.webkitConvertPointFromNodeToPage === 'function')
 Artplayer.FULLSCREEN_WEB_IN_BODY = true;
+
+// player.html 未加载 app.js，需要在此提供自定义 API 查询，否则“切换资源”会报错
+function getCustomApiInfo(customApiIndex) {
+    const index = parseInt(customApiIndex, 10);
+    if (isNaN(index) || index < 0 || index >= customAPIs.length) {
+        return null;
+    }
+    return customAPIs[index];
+}
 
 // 页面加载
 document.addEventListener('DOMContentLoaded', function () {
@@ -265,17 +275,6 @@ function initializePageContent() {
     const waitForVideo = setInterval(() => {
         if (art && art.video) {
             art.video.addEventListener('pause', saveCurrentProgress);
-
-            // 新增：播放进度变化时节流保存
-            let lastSave = 0;
-            art.video.addEventListener('timeupdate', function() {
-                const now = Date.now();
-                if (now - lastSave > 5000) { // 每5秒最多保存一次
-                    saveCurrentProgress();
-                    lastSave = now;
-                }
-            });
-
             clearInterval(waitForVideo);
         }
     }, 200);
@@ -402,10 +401,21 @@ function initPlayer(videoUrl) {
         return
     }
 
-    // 销毁旧实例
+    // 销毁旧实例（含 HLS 实例，避免内存与后台请求泄漏）
+    if (currentHls && currentHls.destroy) {
+        try {
+            currentHls.destroy();
+        } catch (e) {
+        }
+        currentHls = null;
+    }
     if (art) {
         art.destroy();
         art = null;
+    }
+    if (loadingHintTimer) {
+        clearTimeout(loadingHintTimer);
+        loadingHintTimer = null;
     }
 
     // 配置HLS.js选项
@@ -442,7 +452,7 @@ function initPlayer(videoUrl) {
         container: '#player',
         url: videoUrl,
         type: 'm3u8',
-        title: videoTitle,
+        title: currentVideoTitle,
         volume: 0.8,
         isLive: false,
         muted: false,
@@ -741,7 +751,8 @@ function initPlayer(videoUrl) {
     });
 
     // 10秒后如果仍在加载，但不立即显示错误
-    setTimeout(function () {
+    loadingHintTimer = setTimeout(function () {
+        loadingHintTimer = null;
         // 如果视频已经播放开始，则不显示错误
         if (art && art.video && art.video.currentTime > 0) {
             return;
