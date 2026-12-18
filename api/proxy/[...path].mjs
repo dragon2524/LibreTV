@@ -8,6 +8,10 @@ import crypto from 'crypto'; // 导入 crypto 模块用于密码哈希
 const DEBUG_ENABLED = process.env.DEBUG === 'true';
 const CACHE_TTL = parseInt(process.env.CACHE_TTL || '86400', 10); // 默认 24 小时
 const MAX_RECURSION = parseInt(process.env.MAX_RECURSION || '5', 10); // 默认 5 层
+const FETCH_TIMEOUT = parseInt(process.env.FETCH_TIMEOUT || '15000', 10); // 单次上游请求超时
+
+// 重写 m3u8 内地址时需要携带鉴权参数（分片/密钥请求不会再经过前端补 auth）
+let proxyAuthQuery = '';
 
 // --- User Agent 处理 ---
 // 默认 User Agent 列表
@@ -45,6 +49,54 @@ function logDebug(message) {
     if (DEBUG_ENABLED) {
         console.log(`[代理日志] ${message}`);
     }
+}
+
+/**
+ * 判断目标主机是否为内网 / 云元数据地址（字面量校验）。
+ * 域名解析到内网的情况仍需平台出口策略兜底。
+ */
+function isBlockedHostname(hostname) {
+    const host = (hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+    if (!host) return true;
+    if (host === 'localhost' || host.endsWith('.localhost') || host === 'metadata.google.internal') return true;
+    // IPv6 字面量一律拒绝（::1、fc00::/7、fe80::/10 等）
+    if (host.includes(':')) return true;
+
+    const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (!ipv4) return false;
+
+    const a = Number(ipv4[1]);
+    const b = Number(ipv4[2]);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+}
+
+function isSafeProxyUrl(urlStr) {
+    try {
+        const parsed = new URL(urlStr);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+        return !isBlockedHostname(parsed.hostname);
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * m3u8 缓存策略：已结束的列表可长缓存，主列表中等，直播/未结束的媒体列表需短缓存。
+ */
+function getPlaylistCacheControl(content) {
+    if (content && content.includes('#EXT-X-ENDLIST')) {
+        return `public, max-age=${CACHE_TTL}`;
+    }
+    if (content && (content.includes('#EXT-X-STREAM-INF') || content.includes('#EXT-X-MEDIA:'))) {
+        return 'public, max-age=300';
+    }
+    return 'public, max-age=30';
 }
 
 /**
@@ -129,7 +181,8 @@ function resolveUrl(baseUrl, relativeUrl) {
 function rewriteUrlToProxy(targetUrl) {
     if (!targetUrl || typeof targetUrl !== 'string') return '';
     // 返回与 vercel.json 的 "source" 和前端 PROXY_URL 一致的路径
-    return `/proxy/${encodeURIComponent(targetUrl)}`;
+    // 带上当前请求的 auth，保证分片/密钥等二次请求不会被 401 拦截
+    return `/proxy/${encodeURIComponent(targetUrl)}${proxyAuthQuery}`;
 }
 
 function getRandomUserAgent() {
@@ -150,9 +203,13 @@ async function fetchContentWithType(targetUrl, requestHeaders) {
 
     logDebug(`准备请求目标: ${targetUrl}，请求头: ${JSON.stringify(headers)}`);
 
+    // 上游超时需覆盖响应体读取，避免目标站只返回响应头时函数悬挂
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT);
+
     try {
         // 发起 fetch 请求
-        const response = await fetch(targetUrl, { headers, redirect: 'follow' });
+        const response = await fetch(targetUrl, { headers, redirect: 'follow', signal: controller.signal });
 
         // 检查响应是否成功
         if (!response.ok) {
@@ -176,6 +233,8 @@ async function fetchContentWithType(targetUrl, requestHeaders) {
         logDebug(`请求异常 ${targetUrl}: ${error.message}`);
         // 重新抛出，确保包含原始错误信息
         throw new Error(`请求目标 URL 失败 ${targetUrl}: ${error.message}`);
+    } finally {
+        clearTimeout(timeoutId);
     }
 }
 
@@ -371,6 +430,10 @@ export default async function handler(req, res) {
             return;
         }
 
+        // 记录本次请求的 auth，供重写 m3u8 内地址时复用
+        const rawAuth = Array.isArray(req.query.auth) ? req.query.auth[0] : req.query.auth;
+        proxyAuthQuery = rawAuth ? `?auth=${encodeURIComponent(String(rawAuth))}` : '';
+
         // --- 提取目标 URL (主要依赖 req.query["...path"]) ---
         // Vercel 将 :path* 捕获的内容（可能包含斜杠）放入 req.query["...path"] 数组
         const pathData = req.query["...path"]; // 使用正确的键名
@@ -410,6 +473,15 @@ export default async function handler(req, res) {
             throw new Error(`无效的代理请求路径。无法从组合路径 "${encodedUrlPath}" 中提取有效的目标 URL。`);
         }
 
+        // 阻止代理访问内网 / 云元数据地址（SSRF）
+        if (!isSafeProxyUrl(targetUrl)) {
+            res.status(400).json({
+                success: false,
+                error: '目标地址不允许代理',
+            });
+            return;
+        }
+
         console.info(`开始处理目标 URL 的代理请求: ${targetUrl}`);
 
         // --- 获取并处理目标内容 ---
@@ -424,7 +496,7 @@ export default async function handler(req, res) {
             // 发送处理后的 M3U8 响应
             res.status(200)
                 .setHeader('Content-Type', 'application/vnd.apple.mpegurl;charset=utf-8')
-                .setHeader('Cache-Control', `public, max-age=${CACHE_TTL}`)
+                .setHeader('Cache-Control', getPlaylistCacheControl(processedM3u8))
                 // 移除可能导致问题的原始响应头
                 .removeHeader('content-encoding') // 很重要！node-fetch 已解压
                 .removeHeader('content-length')   // 长度已改变

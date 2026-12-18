@@ -52,6 +52,15 @@ function sha256Hash(input) {
   });
 }
 
+// 定长比较，避免逐字符比较带来的时序侧信道
+function safeEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 async function renderPage(filePath, password) {
   let content = fs.readFileSync(filePath, 'utf8');
   if (password !== '') {
@@ -133,9 +142,8 @@ function validateProxyAuth(req) {
   // 使用 crypto 模块计算 SHA-256 哈希
   const serverPasswordHash = crypto.createHash('sha256').update(serverPassword).digest('hex');
   
-  if (!authHash || authHash !== serverPasswordHash) {
+  if (!authHash || !safeEqual(authHash, serverPasswordHash)) {
     console.warn('代理请求鉴权失败：密码哈希不匹配');
-    console.warn(`期望: ${serverPasswordHash}, 收到: ${authHash}`);
     return false;
   }
   
@@ -178,17 +186,23 @@ app.get('/proxy/:encodedUrl', async (req, res) => {
     
     const makeRequest = async () => {
       try {
+        // 透传 Range / Accept，支持播放器拖拽与分段请求
+        const upstreamHeaders = { 'User-Agent': config.userAgent };
+        if (req.headers.range) upstreamHeaders.Range = req.headers.range;
+        if (req.headers.accept) upstreamHeaders.Accept = req.headers.accept;
+
         return await axios({
           method: 'get',
           url: targetUrl,
           responseType: 'stream',
           timeout: config.timeout,
-          headers: {
-            'User-Agent': config.userAgent
-          }
+          headers: upstreamHeaders
         });
       } catch (error) {
-        if (retries < maxRetries) {
+        const status = error.response?.status;
+        // 仅对网络错误与 5xx 重试，4xx 属于确定性失败
+        const retryable = !status || status >= 500;
+        if (retryable && retries < maxRetries) {
           retries++;
           log(`重试请求 (${retries}/${maxRetries}): ${targetUrl}`);
           return makeRequest();
@@ -207,7 +221,11 @@ app.get('/proxy/:encodedUrl', async (req, res) => {
     ).split(',');
     
     sensitiveHeaders.forEach(header => delete headers[header]);
+    // axios 默认会解压 gzip/br，content-length 仍是压缩前的长度，必须去掉改用 chunked
+    delete headers['content-length'];
     res.set(headers);
+    // 保留上游状态码（例如 206 Partial Content）
+    res.status(response.status);
 
     // 管道传输响应流
     response.data.pipe(res);

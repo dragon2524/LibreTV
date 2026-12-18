@@ -28,27 +28,14 @@ export async function onRequest(context) {
     const { request, env, next, waitUntil } = context; // next 和 waitUntil 可能需要
     const url = new URL(request.url);
 
-    // 验证鉴权（主函数调用）
-    const isValidAuth = await validateAuth(request, env);
-    if (!isValidAuth) {
-        return new Response(JSON.stringify({
-            success: false,
-            error: '代理访问未授权：请检查密码配置或鉴权参数'
-        }), { 
-            status: 401,
-            headers: {
-                'Access-Control-Allow-Origin': '*',
-                'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS',
-                'Access-Control-Allow-Headers': '*',
-                'Content-Type': 'application/json'
-            }
-        });
-    }
+    // 重写 m3u8 内地址时需要携带鉴权参数（分片/密钥请求不会再经过前端补 auth）
+    let authQuery = '';
 
     // --- 从环境变量读取配置 ---
     const DEBUG_ENABLED = (env.DEBUG === 'true');
     const CACHE_TTL = parseInt(env.CACHE_TTL || '86400'); // 默认 24 小时
     const MAX_RECURSION = parseInt(env.MAX_RECURSION || '5'); // 默认 5 层
+    const FETCH_TIMEOUT = parseInt(env.FETCH_TIMEOUT || '15000'); // 单次上游请求超时
     // 广告过滤已移至播放器处理，代理不再执行
     let USER_AGENTS = [ // 提供一个基础的默认值
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
@@ -116,17 +103,17 @@ export async function onRequest(context) {
         return true;
     }
 
-    // 验证鉴权（主函数调用）
-    if (!validateAuth(request, env)) {
-        return new Response('Unauthorized', { 
-            status: 401,
-            headers: {
-                'Access-Control-Allow-Origin': '*',
-                'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS',
-                'Access-Control-Allow-Headers': '*'
-            }
-        });
+    // 验证鉴权（主函数调用；此前的重复校验与未 await 的校验已合并到这里）
+    if (!(await validateAuth(request, env))) {
+        return createResponse(JSON.stringify({
+            success: false,
+            error: '代理访问未授权：请检查密码配置或鉴权参数'
+        }), 401, { 'Content-Type': 'application/json' });
     }
+
+    // 记录本次请求的 auth，供重写 m3u8 内地址时复用
+    const rawAuth = url.searchParams.get('auth');
+    authQuery = rawAuth ? `?auth=${encodeURIComponent(rawAuth)}` : '';
 
     // 输出调试日志 (需要设置 DEBUG: true 环境变量)
     function logDebug(message) {
@@ -188,7 +175,7 @@ export async function onRequest(context) {
     function createM3u8Response(content) {
         return createResponse(content, 200, {
             "Content-Type": "application/vnd.apple.mpegurl", // M3U8 的标准 MIME 类型
-            "Cache-Control": `public, max-age=${CACHE_TTL}` // 允许浏览器和CDN缓存
+            "Cache-Control": getPlaylistCacheControl(content) // 按列表类型决定缓存时长
         });
     }
 
@@ -243,7 +230,59 @@ export async function onRequest(context) {
     // 将目标 URL 重写为内部代理路径 (/proxy/...)
     function rewriteUrlToProxy(targetUrl) {
         // 确保目标URL被正确编码，以便作为路径的一部分
-        return `/proxy/${encodeURIComponent(targetUrl)}`;
+        // 带上当前请求的 auth，保证分片/密钥等二次请求不会被 401 拦截
+        return `/proxy/${encodeURIComponent(targetUrl)}${authQuery}`;
+    }
+
+    // 判断目标主机是否为内网 / 云元数据地址（字面量校验）
+    function isBlockedHostname(hostname) {
+        const host = (hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+        if (!host) return true;
+        if (host === 'localhost' || host.endsWith('.localhost') || host === 'metadata.google.internal') return true;
+        if (host.includes(':')) return true; // IPv6 字面量一律拒绝
+
+        const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+        if (!ipv4) return false;
+
+        const a = Number(ipv4[1]);
+        const b = Number(ipv4[2]);
+        if (a === 0 || a === 10 || a === 127) return true;
+        if (a === 169 && b === 254) return true;
+        if (a === 172 && b >= 16 && b <= 31) return true;
+        if (a === 192 && b === 168) return true;
+        if (a === 100 && b >= 64 && b <= 127) return true;
+        if (a >= 224) return true;
+        return false;
+    }
+
+    function isSafeProxyUrl(urlStr) {
+        try {
+            const parsed = new URL(urlStr);
+            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+            return !isBlockedHostname(parsed.hostname);
+        } catch {
+            return false;
+        }
+    }
+
+    // m3u8 缓存策略：已结束的列表可长缓存，主列表中等，直播/未结束的媒体列表需短缓存
+    function getPlaylistCacheControl(content) {
+        if (content && content.includes('#EXT-X-ENDLIST')) {
+            return `public, max-age=${CACHE_TTL}`;
+        }
+        if (content && (content.includes('#EXT-X-STREAM-INF') || content.includes('#EXT-X-MEDIA:'))) {
+            return 'public, max-age=300';
+        }
+        return 'public, max-age=30';
+    }
+
+    // KV 需要按内容类型设置 TTL（Cloudflare KV 的最小 TTL 为 60 秒）
+    function getKvTtl(content) {
+        if (content && content.includes('#EXT-X-ENDLIST')) return CACHE_TTL;
+        if (content && (content.includes('#EXT-X-STREAM-INF') || content.includes('#EXT-X-MEDIA:'))) {
+            return Math.max(60, Math.min(CACHE_TTL, 300));
+        }
+        return Math.max(60, Math.min(CACHE_TTL, 60));
     }
 
     // 获取远程内容及其类型
@@ -257,11 +296,15 @@ export async function onRequest(context) {
             'Referer': request.headers.get('Referer') || new URL(targetUrl).origin
         });
 
+        // 上游超时需覆盖响应体读取
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT);
+
         try {
             // 直接请求目标 URL
             logDebug(`开始直接请求: ${targetUrl}`);
             // Cloudflare Functions 的 fetch 默认支持重定向
-            const response = await fetch(targetUrl, { headers, redirect: 'follow' });
+            const response = await fetch(targetUrl, { headers, redirect: 'follow', signal: controller.signal });
 
             if (!response.ok) {
                  const errorBody = await response.text().catch(() => '');
@@ -279,6 +322,8 @@ export async function onRequest(context) {
              logDebug(`请求彻底失败: ${targetUrl}: ${error.message}`);
             // 抛出更详细的错误
             throw new Error(`请求目标URL失败 ${targetUrl}: ${error.message}`);
+        } finally {
+            clearTimeout(timeoutId);
         }
     }
 
@@ -476,7 +521,7 @@ export async function onRequest(context) {
              try {
                  // 使用 waitUntil 异步写入缓存，不阻塞响应返回
                  // 注意 KV 的写入限制 (免费版每天 1000 次)
-                 waitUntil(kvNamespace.put(cacheKey, processedVariant, { expirationTtl: CACHE_TTL }));
+                 waitUntil(kvNamespace.put(cacheKey, processedVariant, { expirationTtl: getKvTtl(processedVariant) }));
                  logDebug(`已将处理后的子列表写入缓存: ${bestVariantUrl}`);
              } catch (kvError) {
                  logDebug(`向 KV 写入缓存失败 (${cacheKey}): ${kvError.message}`);
@@ -495,6 +540,11 @@ export async function onRequest(context) {
         if (!targetUrl) {
             logDebug(`无效的代理请求路径: ${url.pathname}`);
             return createResponse("无效的代理请求。路径应为 /proxy/<经过编码的URL>", 400);
+        }
+
+        // 阻止代理访问内网 / 云元数据地址（SSRF）
+        if (!isSafeProxyUrl(targetUrl)) {
+            return createResponse("目标地址不允许代理", 400);
         }
 
         logDebug(`收到代理请求: ${targetUrl}`);
@@ -547,8 +597,9 @@ export async function onRequest(context) {
                  const headersToCache = {};
                  responseHeaders.forEach((value, key) => { headersToCache[key.toLowerCase()] = value; });
                  const cacheValue = { body: content, headers: JSON.stringify(headersToCache) };
-                 // 注意 KV 写入限制
-                 waitUntil(kvNamespace.put(cacheKey, JSON.stringify(cacheValue), { expirationTtl: CACHE_TTL }));
+                 // 注意 KV 写入限制；m3u8 需按列表类型设置更短的 TTL
+                 const rawTtl = isM3u8Content(content, contentType) ? getKvTtl(content) : Math.max(60, CACHE_TTL);
+                 waitUntil(kvNamespace.put(cacheKey, JSON.stringify(cacheValue), { expirationTtl: rawTtl }));
                  logDebug(`已将原始内容写入缓存: ${targetUrl}`);
             } catch (kvError) {
                  logDebug(`向 KV 写入缓存失败 (${cacheKey}): ${kvError.message}`);

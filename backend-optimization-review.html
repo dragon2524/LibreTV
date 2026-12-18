@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>MoonTV / LibreTV 后端优化梳理与落地报告</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #171a21;
+    --panel-2: #1d2129;
+    --line: #2a2f3a;
+    --text: #e6e9ef;
+    --muted: #9aa4b2;
+    --p0: #ff5c7c;
+    --p1: #ffb020;
+    --p2: #4aa8ff;
+    --ok: #3ddc97;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.7 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 40px 24px 72px; }
+  h1 { font-size: 26px; margin: 0 0 6px; letter-spacing: .2px; }
+  .sub { color: var(--muted); margin-bottom: 28px; }
+  h2 { font-size: 18px; margin: 36px 0 14px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+  h3 { font-size: 15px; margin: 22px 0 8px; }
+  p { margin: 8px 0; }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px;
+    background: #0b0d11;
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    padding: 1px 5px;
+    color: #c8d3e5;
+  }
+  .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 18px 0 6px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .card .n { font-size: 22px; font-weight: 700; }
+  .card .t { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  table { width: 100%; border-collapse: collapse; margin: 10px 0 4px; background: var(--panel); border-radius: 10px; overflow: hidden; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: var(--panel-2); font-size: 12.5px; color: #c3ccda; font-weight: 600; white-space: nowrap; }
+  td { font-size: 13px; }
+  tr:last-child td { border-bottom: none; }
+  .tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; border: 1px solid; white-space: nowrap; }
+  .p0 { color: var(--p0); border-color: var(--p0); }
+  .p1 { color: var(--p1); border-color: var(--p1); }
+  .p2 { color: var(--p2); border-color: var(--p2); }
+  .done { color: var(--ok); border-color: var(--ok); }
+  .item { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--line); border-radius: 8px; padding: 14px 16px; margin: 12px 0; }
+  .item.p0 { border-left-color: var(--p0); }
+  .item.p1 { border-left-color: var(--p1); }
+  .item.p2 { border-left-color: var(--p2); }
+  .item h4 { margin: 0 0 6px; font-size: 14.5px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .item p { margin: 5px 0; color: #cfd6e2; }
+  .item .why { color: var(--muted); }
+  ul { margin: 8px 0; padding-left: 20px; }
+  li { margin: 4px 0; }
+  .note { background: #1a1d13; border: 1px solid #3a3d22; border-radius: 8px; padding: 12px 16px; color: #e2e3c6; }
+  .files { color: var(--muted); font-size: 12.5px; }
+  .ok { color: var(--ok); }
+  @media (max-width: 760px) {
+    .cards { grid-template-columns: repeat(2, 1fr); }
+    th, td { padding: 8px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1>MoonTV / LibreTV 后端优化梳理与落地报告</h1>
+  <div class="sub">范围：MoonTV <code>src/app/api</code> + <code>src/lib</code>；LibreTV <code>server.mjs</code> + <code>api/proxy</code> / <code>functions/proxy</code> / <code>netlify/functions</code> 三套代理入口 · 2026-12-18</div>
+
+  <div class="cards">
+    <div class="card"><div class="n ok">11</div><div class="t">本轮已落地修改</div></div>
+    <div class="card"><div class="n" style="color:var(--p0)">2</div><div class="t">待决策 P0</div></div>
+    <div class="card"><div class="n" style="color:var(--p1)">2</div><div class="t">待决策 P1</div></div>
+    <div class="card"><div class="n" style="color:var(--p2)">4</div><div class="t">待决策 P2/P3</div></div>
+  </div>
+
+  <h2>一、结论摘要</h2>
+  <p>两条后端链路的问题分布差异明显：LibreTV 的风险集中在「无鉴权的开放代理」上（SSRF、无超时、跨域与二进制处理），MoonTV 的风险集中在「路由与数据层的鉴权边界」上（cron 无鉴权、图片代理可做 SSRF/XSS、Redis 全量 KEYS 扫描、下游超时未覆盖响应体）。</p>
+  <p>本轮只改了低风险且行为明确的点：鉴权补齐、目标地址校验、超时覆盖、缓存语义修正、扫描方式替换、去掉一次 N+1 配置读取。涉及协议契约或跨平台二进制处理的改动（密码哈希迁移、cron 异步模型、Range/二进制透传、代理核心抽取）只给出方案，未动代码，避免破坏现有部署。</p>
+
+  <h2>二、已落地改动</h2>
+  <table>
+    <thead>
+      <tr><th>#</th><th>仓库</th><th>位置</th><th>问题</th><th>改动</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>1</td><td>MoonTV</td><td><code>src/app/api/cron/route.ts</code></td><td><code>/api/cron</code> 被 middleware 显式排除，任何人都能触发全量用户记录刷新</td><td>支持 <code>CRON_SECRET</code>：校验 <code>Authorization: Bearer</code> 或 <code>?token=</code>；未配置时保持原行为（向后兼容）</td></tr>
+      <tr><td>2</td><td>MoonTV</td><td><code>src/app/api/image-proxy/route.ts</code></td><td>可代理任意 URL，且原样透传 <code>Content-Type</code>（可返回 <code>text/html</code>）</td><td>限制 http/https、拦截 localhost/内网/元数据地址、仅放行 <code>image/*</code>、加 <code>nosniff</code>、补 15s 超时</td></tr>
+      <tr><td>3</td><td>MoonTV</td><td><code>src/lib/downstream.ts</code>、<code>src/app/api/douban/route.ts</code></td><td>超时定时器在拿到响应头后就被清除，响应体读取不受保护，慢站会悬挂请求</td><td>改用 <code>try/finally</code>，超时覆盖到 <code>json()/text()</code> 完成</td></tr>
+      <tr><td>4</td><td>MoonTV</td><td><code>src/lib/downstream.ts</code> + <code>search</code> 路由</td><td>每个源各调用一次 <code>getConfig()</code>，20 个源 = 20 次管理员配置读取（DB/Redis 往返）</td><td><code>searchFromApi</code> 新增 <code>maxSearchPages</code> 入参，路由侧传一次配置；无参调用仍回退原行为</td></tr>
+      <tr><td>5</td><td>MoonTV</td><td><code>src/lib/redis.db.ts</code></td><td>播放记录/收藏/跳过配置/用户列表全部使用 <code>KEYS</code>，大 key 空间下阻塞 Redis 主线程</td><td>新增 <code>scanKeys()</code>，用 <code>SCAN</code> 游标（COUNT 200）替换 6 处 <code>KEYS</code></td></tr>
+      <tr><td>6</td><td>LibreTV</td><td><code>api/proxy/[...path].mjs</code>、<code>netlify/functions/proxy.mjs</code>、<code>functions/proxy/[[path]].js</code></td><td>三套代理都不校验目标地址，可被用作访问内网/云元数据的跳板</td><td>统一 <code>isSafeProxyUrl()</code>：仅 http/https，拦截 localhost、内网段、169.254、CGNAT、IPv6 字面量</td></tr>
+      <tr><td>7</td><td>LibreTV</td><td>同上三处</td><td>上游 <code>fetch</code> 无超时，目标站只回响应头时函数会挂到平台超时</td><td>新增 <code>FETCH_TIMEOUT</code>（默认 15s，可用环境变量覆盖），覆盖到响应体读完</td></tr>
+      <tr><td>8</td><td>LibreTV</td><td>同上三处</td><td>m3u8 重写后的分片/密钥/子列表 URL 不带 <code>auth</code>，二次请求会 401</td><td>重写时透传当前请求的 <code>auth</code>（不传 <code>t</code>，避免长片播放中途过期）</td></tr>
+      <tr><td>9</td><td>LibreTV</td><td>同上三处 + CF KV TTL</td><td>所有 m3u8 统一 <code>max-age=86400</code>，直播/连载列表的媒体序列与分片窗口会过期</td><td>分级缓存：含 <code>#EXT-X-ENDLIST</code> 用 <code>CACHE_TTL</code>；主列表 300s；未结束媒体列表 30s（KV TTL 同步，最小 60s）</td></tr>
+      <tr><td>10</td><td>LibreTV</td><td><code>functions/proxy/[[path]].js</code></td><td>鉴权校验重复两次，第二次未 <code>await</code>（Promise 恒为真，等于失效）；配置常量在首次校验之后声明，存在 TDZ 风险</td><td>合并为一次 <code>await validateAuth()</code>，统一 401 JSON 结构，并移除死代码</td></tr>
+      <tr><td>11</td><td>LibreTV</td><td><code>server.mjs</code></td><td>鉴权哈希按字符比较；重试会重试 4xx；不转发 Range（播放器无法拖拽）；axios 解压后仍转发压缩前的 <code>content-length</code></td><td><code>timingSafeEqual</code> 比较；仅网络错误/5xx 重试；透传 <code>Range</code>/<code>Accept</code> 并保留上游状态码（206）；删除失效的 <code>content-length</code></td></tr>
+    </tbody>
+  </table>
+
+  <h2>三、待决策项</h2>
+
+  <div class="item p0">
+    <h4><span class="tag p0">P0</span>用户密码明文存储（MoonTV 数据层）</h4>
+    <p class="why"><code>src/lib/redis.db.ts</code> / <code>upstash.db.ts</code> / <code>d1.db.ts</code>：注册与改密直接把明文写入 <code>u:&lt;user&gt;:pwd</code> 或 <code>users.password</code>，源码里也有「生产环境应加密」的注释。Redis/DB 泄露等于全站口令泄露（用户常复用密码）。</p>
+    <p><strong>建议方案</strong>：改用 PBKDF2-SHA256（<code>crypto.subtle</code>，edge 可用）或 scrypt（Node runtime），存储格式 <code>pbkdf2$iterations$salt$hash</code>；<code>verifyUser</code> 兼容旧明文，校验成功后自动升级为哈希；<code>registerUser</code> / <code>changePassword</code> / 管理员改密三处统一走同一实现。</p>
+    <p class="why">风险点：需要一次性迁移脚本或懒迁移；改密接口与管理员改密接口共用，需一起改。</p>
+  </div>
+
+  <div class="item p0">
+    <h4><span class="tag p0">P0</span>localStorage 模式的 auth cookie 内含明文 PASSWORD，且 <code>httpOnly=false</code></h4>
+    <p class="why"><code>src/app/api/login/route.ts</code> 在 localstorage 模式把 <code>password</code> 原样写进 cookie，<code>middleware.ts</code> 直接比较该值与 <code>process.env.PASSWORD</code>。任何一次 XSS（例如第三方 iframe、富文本描述）都能直接取走站点口令，且 cookie 对 JS 可读。</p>
+    <p><strong>建议方案</strong>：cookie 只保留 <code>{username, role, signature, timestamp}</code>，签名密钥用 <code>PASSWORD</code> 派生（HMAC）；middleware 只验签名与时间戳（可复用 db 模式已有逻辑）；PWA 若需要读取登录态，改为新增 <code>/api/auth-status</code> 返回布尔值。</p>
+    <p class="why">风险点：会让已登录用户 cookie 失效一次；需要前端同步改动，属于契约变更，建议单独一版发布。</p>
+  </div>
+
+  <div class="item p1">
+    <h4><span class="tag p1">P1</span>代理把非 m3u8 内容按文本读取，二进制会损坏，且不支持 Range</h4>
+    <p class="why">三套代理都用 <code>response.text()</code> 读全部响应体。经代理请求 <code>.ts</code> 分片、图片、字幕会先按 UTF-8 解码再回传，字节被改写；同时没有 <code>Range</code>/<code>206</code>，播放器无法拖拽。只有 <code>server.mjs</code> 因为用流式管道没有这个问题（本轮已补 Range）。</p>
+    <p><strong>建议方案</strong>：Cloudflare 用 <code>response.body</code> 直接透传（或 <code>arrayBuffer()</code> 仅对文本解码）；Vercel 用 <code>Buffer</code> 并保留 <code>content-length</code>；Netlify 返回 <code>isBase64Encoded: true</code>。KV 缓存需区分文本/二进制（二进制存 base64 或只缓存 m3u8）。</p>
+    <p class="why">未直接改：三平台响应构造差异大，且会改变缓存键与容量占用，先验证真实播放链路再改。</p>
+  </div>
+
+  <div class="item p1">
+    <h4><span class="tag p1">P1</span>cron 任务是 fire-and-forget，serverless 下会被冻结</h4>
+    <p class="why"><code>src/app/api/cron/route.ts</code> 调用 <code>refreshRecordAndFavorites()</code> 未 await 就返回 200。edge/serverless 在响应结束后会冻结 isolate，任务大概率只跑了一部分，且失败不会体现在响应里。</p>
+    <p><strong>建议方案</strong>：Cloudflare（next-on-pages）用 <code>getRequestContext().ctx.waitUntil()</code>；Vercel 用 <code>@vercel/functions</code> 的 <code>waitUntil</code> 或把该路由切到 Node runtime 后用 Next 的 <code>after()</code>。同时把「逐条详情请求」改为分批 + 并发上限，避免长尾任务超时。</p>
+  </div>
+
+  <div class="item p2">
+    <h4><span class="tag p2">P2</span>搜索扇出没有并发上限</h4>
+    <p class="why"><code>/api/search</code> 对所有源 <code>Promise.all</code>，每个源再并发拉取最多 <code>SearchDownstreamMaxPage-1</code> 页。20 个源 × 5 页 ≈ 100 个出站请求，Cloudflare 免费版单请求 subrequest 上限 50，Vercel edge 默认 30s 上限也容易被打满。</p>
+    <p><strong>建议方案</strong>：全局并发信号量（6~8）+ 总预算 10s；超预算的源返回已拿到的部分结果，一个源失败不影响整体（当前内部已 catch，但整条链路没有时间预算）。</p>
+  </div>
+
+  <div class="item p2">
+    <h4><span class="tag p2">P2</span>清空收藏/播放记录是 N 次单键删除</h4>
+    <p class="why"><code>/api/favorites</code> 与 <code>/api/playrecords</code> 的 DELETE 全清先读全量再逐键删除。Redis 走 <code>Promise.all</code> 是 N 次往返，D1 是 N 条 SQL。</p>
+    <p><strong>建议方案</strong>：<code>IStorage</code> 增加 <code>deleteAllFavorites/deleteAllPlayRecords</code>：Redis 侧 <code>SCAN</code> + 批量 <code>DEL</code>，D1 侧单条 <code>DELETE ... WHERE username=?</code>。</p>
+  </div>
+
+  <div class="item p2">
+    <h4><span class="tag p2">P2</span>三套代理逻辑重复约 500 行 × 3</h4>
+    <p class="why">m3u8 解析、URL 解析、鉴权、UA 选择在各平台各有一份拷贝，本轮每修一个问题都要同步三处，后续极易漂移（本次已出现 Cloudflare 与另外两套鉴权行为不一致）。</p>
+    <p><strong>建议方案</strong>：抽 <code>shared/proxy-core.mjs</code>（纯函数：解析、重写、M3U8 处理、目标校验），三个入口只保留「请求/响应适配层」。Cloudflare 与 Node 的 <code>fetch</code>/<code>Headers</code> 已基本一致，成本可控。</p>
+  </div>
+
+  <div class="item p2">
+    <h4><span class="tag p2">P3</span>日志与错误信息</h4>
+    <p class="why">LibreTV Vercel/Netlify 每个代理请求固定输出 6+ 条 <code>console.info</code>（Cloudflare 按行计费/限流）；MoonTV <code>/api/detail</code> 把下游错误原文返回给客户端；<code>searchFromApi</code> 的 catch 完全静默，线上无法定位哪个源失败。</p>
+    <p><strong>建议方案</strong>：日志统一走 <code>DEBUG</code> 开关（保留错误级别）；detail 对外返回通用文案、内部记录上游状态；搜索失败按源聚合一条 warn（含 source key 与耗时）。</p>
+  </div>
+
+  <h2>四、验证记录</h2>
+  <table>
+    <thead><tr><th>项目</th><th>命令 / 方法</th><th>结果</th></tr></thead>
+    <tbody>
+      <tr><td>MoonTV 类型检查</td><td><code>pnpm gen:runtime &amp;&amp; pnpm typecheck</code>（pnpm 10.12.4）</td><td class="ok">通过（含 <code>scanIterator</code> 类型）</td></tr>
+      <tr><td>LibreTV 语法检查</td><td><code>node --check</code> × 4 个文件</td><td class="ok">通过</td></tr>
+      <tr><td>Vercel 代理处理器（桩 fetch 单测）</td><td>无 auth / 错误 auth / localhost / 169.254.169.254 / m3u8 重写</td><td class="ok">401 / 401 / 400 / 400；重写出的分片 URL 带 <code>?auth=</code>；含 ENDLIST 的列表返回 24h 缓存</td></tr>
+      <tr><td>真实站点端到端</td><td>curl 访问本地服务</td><td>沙箱出站网络被策略拦截（403 Egress denied），未执行；建议在 preview 环境复测</td></tr>
+      <tr><td>MoonTV 单测</td><td><code>pnpm test</code></td><td>仓库内未发现测试文件，未执行</td></tr>
+    </tbody>
+  </table>
+
+  <h2>五、上线注意</h2>
+  <ul>
+    <li><strong>CRON_SECRET</strong>：不配置时行为不变；配置后 Vercel Cron 需带 <code>Authorization: Bearer &lt;secret&gt;</code>，外部调度器可改用 <code>?token=</code>。</li>
+    <li><strong>FETCH_TIMEOUT</strong>：三套代理新增环境变量，默认 15s；请小于平台函数超时（Vercel Hobby 10s / Netlify 10s 时建议调到 8s）。</li>
+    <li><strong>m3u8 缓存语义变化</strong>：未结束列表 30s、主列表 300s、已结束 24h。若现网依赖 CDN 长缓存降低回源，可只调 <code>CACHE_TTL</code>，不要退回统一长缓存。</li>
+    <li><strong>Cloudflare KV</strong>：最小 TTL 60s，已做下限保护；免费版每日写 1000 次，短 TTL 会增加写放大，必要时关闭原始内容缓存、只保留处理后列表。</li>
+    <li><strong>SSRF 拦截</strong>：只校验主机字面量，域名解析到内网（DNS rebinding）仍需平台出口策略兜底；自建源若使用内网地址会被拒绝，属预期行为。</li>
+    <li>改动均在两个仓库的工作分支（MoonTV <code>trae/agent-3797fd2f3fc58843</code>、LibreTV <code>trae/agent-8ed6d516ebfe6356</code>），未提交、未推送。</li>
+  </ul>
+
+  <h2>六、扫描范围</h2>
+  <p class="files">MoonTV：<code>src/app/api</code> 全部 22 个路由（search、search/one、search/resources、detail、douban、douban/categories、image-proxy、cron、login、logout、register、change-password、playrecords、favorites、searchhistory、skipconfigs、server-config、admin/*）；<code>src/lib</code> 的 config、downstream、fetchVideoDetail、auth、db、redis.db、upstash.db、d1.db、douban.client、utils、types。</p>
+  <p class="files">LibreTV：<code>server.mjs</code>、<code>api/proxy/[...path].mjs</code>（Vercel）、<code>netlify/functions/proxy.mjs</code>、<code>functions/proxy/[[path]].js</code>（Cloudflare Pages）、<code>middleware.js</code>、<code>netlify.toml</code>、<code>vercel.json</code>、前端 <code>js/proxy-auth.js</code> / <code>js/player.js</code> / <code>js/api.js</code>（用于确认调用契约）。</p>
+
+</div>
+</body>
+</html>

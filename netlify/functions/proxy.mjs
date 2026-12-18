@@ -8,6 +8,10 @@ import crypto from 'crypto'; // 导入 crypto 模块用于密码哈希
 const DEBUG_ENABLED = process.env.DEBUG === 'true';
 const CACHE_TTL = parseInt(process.env.CACHE_TTL || '86400', 10); // Default 24 hours
 const MAX_RECURSION = parseInt(process.env.MAX_RECURSION || '5', 10); // Default 5 levels
+const FETCH_TIMEOUT = parseInt(process.env.FETCH_TIMEOUT || '15000', 10); // Upstream timeout
+
+// 重写 m3u8 内地址时需要携带鉴权参数（分片/密钥请求不会再经过前端补 auth）
+let proxyAuthQuery = '';
 
 // --- User Agent Handling ---
 let USER_AGENTS = [
@@ -38,6 +42,52 @@ function logDebug(message) {
     if (DEBUG_ENABLED) {
         console.log(`[Proxy Log Netlify] ${message}`);
     }
+}
+
+/**
+ * 判断目标主机是否为内网 / 云元数据地址（字面量校验）。
+ */
+function isBlockedHostname(hostname) {
+    const host = (hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+    if (!host) return true;
+    if (host === 'localhost' || host.endsWith('.localhost') || host === 'metadata.google.internal') return true;
+    if (host.includes(':')) return true; // IPv6 字面量一律拒绝
+
+    const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (!ipv4) return false;
+
+    const a = Number(ipv4[1]);
+    const b = Number(ipv4[2]);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+}
+
+function isSafeProxyUrl(urlStr) {
+    try {
+        const parsed = new URL(urlStr);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+        return !isBlockedHostname(parsed.hostname);
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * m3u8 缓存策略：已结束的列表可长缓存，主列表中等，直播/未结束的媒体列表需短缓存。
+ */
+function getPlaylistCacheControl(content) {
+    if (content && content.includes('#EXT-X-ENDLIST')) {
+        return `public, max-age=${CACHE_TTL}`;
+    }
+    if (content && (content.includes('#EXT-X-STREAM-INF') || content.includes('#EXT-X-MEDIA:'))) {
+        return 'public, max-age=300';
+    }
+    return 'public, max-age=30';
 }
 
 function getTargetUrlFromPath(encodedPath) {
@@ -82,7 +132,8 @@ function resolveUrl(baseUrl, relativeUrl) {
 function rewriteUrlToProxy(targetUrl) {
     if (!targetUrl || typeof targetUrl !== 'string') return '';
     // Use the path defined in netlify.toml 'from' field
-    return `/proxy/${encodeURIComponent(targetUrl)}`;
+    // 带上当前请求的 auth，保证分片/密钥等二次请求不会被 401 拦截
+    return `/proxy/${encodeURIComponent(targetUrl)}${proxyAuthQuery}`;
 }
 
 function getRandomUserAgent() { return USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)]; }
@@ -132,8 +183,11 @@ async function fetchContentWithType(targetUrl, requestHeaders) {
     };
     Object.keys(headers).forEach(key => headers[key] === undefined || headers[key] === null || headers[key] === '' ? delete headers[key] : {});
     logDebug(`Fetching target: ${targetUrl} with headers: ${JSON.stringify(headers)}`);
+    // 上游超时需覆盖响应体读取
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT);
     try {
-        const response = await fetch(targetUrl, { headers, redirect: 'follow' });
+        const response = await fetch(targetUrl, { headers, redirect: 'follow', signal: controller.signal });
         if (!response.ok) {
             const errorBody = await response.text().catch(() => '');
             logDebug(`Fetch failed: ${response.status} ${response.statusText} - ${targetUrl}`);
@@ -147,6 +201,8 @@ async function fetchContentWithType(targetUrl, requestHeaders) {
     } catch (error) {
         logDebug(`Fetch exception for ${targetUrl}: ${error.message}`);
         throw new Error(`Failed to fetch target URL ${targetUrl}: ${error.message}`);
+    } finally {
+        clearTimeout(timeoutId);
     }
 }
 
@@ -228,6 +284,10 @@ export const handler = async (event, context) => {
         };
     }
 
+    // 记录本次请求的 auth，供重写 m3u8 内地址时复用
+    const rawAuth = new URLSearchParams(event.queryStringParameters || {}).get('auth');
+    proxyAuthQuery = rawAuth ? `?auth=${encodeURIComponent(rawAuth)}` : '';
+
     // --- Extract Target URL ---
     // Based on netlify.toml rewrite: from = "/proxy/*" to = "/.netlify/functions/proxy/:splat"
     // The :splat part should be available in event.path after the base path
@@ -257,19 +317,18 @@ export const handler = async (event, context) => {
         };
     }
 
+    // 阻止代理访问内网 / 云元数据地址（SSRF）
+    if (!isSafeProxyUrl(targetUrl)) {
+        return {
+            statusCode: 400,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ success: false, error: 'Target URL not allowed.' }),
+        };
+    }
+
     logDebug(`Processing proxy request for target: ${targetUrl}`);
 
     try {
-        // 验证鉴权
-        const isValidAuth = validateAuth(event);
-        if (!isValidAuth) {
-            return {
-                statusCode: 403,
-                headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-                body: JSON.stringify({ success: false, error: "Forbidden: Invalid auth credentials." }),
-            };
-        }
-
         // Fetch Original Content (Pass Netlify event headers)
         const { content, contentType, responseHeaders } = await fetchContentWithType(targetUrl, event.headers);
 
@@ -284,7 +343,7 @@ export const handler = async (event, context) => {
                 headers: {
                     ...corsHeaders, // Include CORS headers
                     'Content-Type': 'application/vnd.apple.mpegurl;charset=utf-8',
-                    'Cache-Control': `public, max-age=${CACHE_TTL}`,
+                    'Cache-Control': getPlaylistCacheControl(processedM3u8),
                     // Note: Do NOT include content-encoding or content-length from original response
                     // as node-fetch likely decompressed it and length changed.
                 },
