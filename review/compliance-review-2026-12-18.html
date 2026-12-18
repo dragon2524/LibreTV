@@ -105,6 +105,7 @@
     <span>范围 4 个仓库</span>
     <span>方式 静态阅读 / 无部署 / 无动态测试</span>
     <span>结论 21 项风险 · 建议 19 条</span>
+    <span>附录 A 已补 LunaTV × MoonTV 同源比对</span>
   </div>
 </header>
 
@@ -497,13 +498,158 @@
   <table>
     <thead><tr><th>#</th><th>问题</th><th>影响面</th></tr></thead>
     <tbody>
-      <tr><td class="num">1</td><td>LunaTV 与 MoonTV 是否存在代码血缘？LunaTV 是否为 MoonTV（MIT）的衍生物？</td><td>决定 L/LN-01：闭源分发是否仍需随附 MIT 文本与上游声明；决定是否需要保留 MoonTV 署名。</td></tr>
+      <tr><td class="num">1</td><td>LunaTV 与 MoonTV 是否存在代码血缘？LunaTV 是否为 MoonTV（MIT）的衍生物？</td><td><span class="chip ok">已比对</span> 结论见附录 A：存在衍生关系，代码级已证实。剩余待决项转为「采用哪条授权路径」。</td></tr>
       <tr><td class="num">2</td><td>LibreTV 的上游 bestK/tv 采用什么许可证？本项目是否复用了其代码？</td><td>决定 L-06：Apache-2.0 单许可是否成立、NOTICE 与修改声明怎么写。</td></tr>
       <tr><td class="num">3</td><td>三套影视项目是否继续公开托管？受众是否包含中国大陆用户？</td><td>决定是否需要技术层面的地域限制、年龄门槛，以及「不在中国大陆提供服务」这类声明是否保留。</td></tr>
       <tr><td class="num">4</td><td>cheapairport 是否留在团队仓库清单中？对内参考还是对外发布？</td><td>决定 C-01/C-03 的处理力度：内部参考只需标注边界，对外发布则需完整广告披露与免责。</td></tr>
       <tr><td class="num">5</td><td>成人内容采集源是否保留？</td><td>决定 L-04 是「默认关闭」还是「彻底移除」；后者对合规画像更干净，但会改变 LibreTV 的功能面。</td></tr>
     </tbody>
   </table>
+</section>
+
+<section>
+  <h2><span class="num">A</span>附录：LunaTV × MoonTV 同源比对</h2>
+  <p class="sub">应「LunaTV 与 MoonTV 是否有代码血缘」的待决问题补充。方法：目录/文件清单比对 → 资产哈希比对 → 文档 diff → CI 工作流 diff → git 元数据 → 拉取 LunaTV 公开镜像并解包比对镜像内文件。</p>
+
+  <div class="callout ok">
+    <p><b>判定：存在衍生关系，且已达到代码级证实（不是"结构相似"）。</b></p>
+    <p>LunaTV 公开镜像内至少两个文件与 MoonTV 仓库源码构成同一文件的不同修订：<span class="path">start.js</span>（差异仅 2 处格式/时序调整）与 <span class="path">scripts/generate-manifest.js</span>（差异仅为代码格式化 + 环境变量改名，默认值仍为 <code>MoonTV</code>）。加上 4/4 资产字节一致、构建配方逐行对应、CI 工作流 121/151 行相同，可排除"独立实现导致趋同"的解释。</p>
+    <p>派生形态判断：不是简单改名发布，而是<strong> fork 后私有演进</strong>——新增 kvrocks 存储、<code>AUTH_TOKEN</code> 授权、授权心跳、用户组、流式搜索，移除 localstorage/d1 支持，版本线从 <code>0.1.0</code> 重置为 <code>3.1.2</code>（镜像另见 <code>v100.1.x</code> 标签）。</p>
+  </div>
+
+  <h3>A.1 证据清单</h3>
+  <table>
+    <thead><tr><th>#</th><th>维度</th><th>可比对事实</th><th>强度</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="num">E1</td><td>静态资产</td>
+        <td><span class="path">public/</span> 下 4 个文件 SHA-256 <strong>完全一致</strong>：<code>logo.png</code>（204,479 B）、<code>screenshot1-3.png</code>（6,373,159 / 7,312,537 / 5,192,321 B）。两个独立项目不可能出现字节级相同的截图。</td>
+        <td><span class="chip ok">决定性</span></td>
+      </tr>
+      <tr>
+        <td class="num">E2</td><td>镜像内代码</td>
+        <td>LunaTV 镜像 <code>ghcr.io/moontechlab/lunatv:latest</code>（amd64，2026-09-10 构建）解包出的 <code>app/start.js</code>（2,366 B）与 MoonTV <span class="path">start.js</span>（2,325 B）逐行比对，仅 3 处差异：两处模板字符串换行、以及 cron 首触发加了 <code>setTimeout(...,3000)</code>。函数名、日志文案、轮询间隔、<code>/login</code> 与 <code>/api/cron</code> 的调用逻辑、中文注释全部一致。</td>
+        <td><span class="chip ok">决定性</span></td>
+      </tr>
+      <tr>
+        <td class="num">E3</td><td>镜像内脚本</td>
+        <td><code>app/scripts/generate-manifest.js</code>（1,581 B）与 MoonTV 同名文件（1,591 B）同源：差异仅为 Prettier 格式化、<code>SITE_NAME</code> → <code>NEXT_PUBLIC_SITE_NAME</code> 改名，<strong>默认站点名仍为 <code>'MoonTV'</code></strong>，四个 icon 尺寸清单与字段顺序完全一致。</td>
+        <td><span class="chip ok">决定性</span></td>
+      </tr>
+      <tr>
+        <td class="num">E4</td><td>构建配方</td>
+        <td>LunaTV 镜像 history 的 runner 阶段序列与 MoonTV <span class="path">Dockerfile#L38-L66</span> 逐行对应：<code>adduser -u 1001 nextjs</code> → <code>WORKDIR /app</code> → <code>ENV PORT/DOCKER_ENV</code> → <code>COPY .next/standalone</code> → <code>COPY scripts</code> → <code>COPY start.js</code> → <code>COPY public</code> → <code>COPY .next/static</code> → <code>USER nextjs</code> → <code>EXPOSE 3000</code> → <code>CMD ["node","start.js"]</code>。唯一缺项是 <code>COPY config.json</code>（对应 LunaTV「空壳应用」定位）。连 <code>DOCKER_ENV=true</code> 这个非标准自造变量都相同。</td>
+        <td><span class="chip ok">强</span></td>
+      </tr>
+      <tr>
+        <td class="num">E5</td><td>CI 工作流</td>
+        <td><span class="path">.github/workflows/docker-image.yml</span>：151 行 vs 161 行，<strong>行级相似度 0.776、121 行完全相同</strong>，包含 <code>touch "/tmp/digests/${digest#sha256:}"</code>、用 <code>jq -cr '.tags | map("-t " + .)'</code> 拼装 manifest、<code>Mattraks/delete-workflow-runs</code> 清理等特征片段。差异仅为镜像名、触发方式（push vs <code>workflow_run: Release</code>）、以及改为从私有仓库 clone。</td>
+        <td><span class="chip ok">强</span></td>
+      </tr>
+      <tr>
+        <td class="num">E6</td><td>文档</td>
+        <td><span class="path">README.md</span>：328 行 vs 301 行，行级相似度 0.502、158 行完全一致。包含 33 行连续的 <code>config.json</code> 示例块、几乎相同的环境变量表（11 个同名键）、原样保留的 <code>[MIT](LICENSE) © 2025 MoonTV &amp; Contributors</code>、以及未改完的正文「<strong>MoonTV</strong> 支持标准的苹果 CMS V10 API 格式」（<span class="path">README.md#L210</span>）。</td>
+        <td><span class="chip ok">强</span></td>
+      </tr>
+      <tr>
+        <td class="num">E7</td><td>残留品牌</td>
+        <td>compose 服务名仍为 <code>moontv-core</code> / <code>moontv-kvrocks</code> / <code>moontv-network</code>（<span class="path">README.md#L78-L103</span> 等三处）；授权机器人地址为 <code>t.me/<strong>moontv</strong>_auth_bot</code>（#L70、#L224）；默认站点名 <code>MoonTV</code>（#L225）；镜像内 <code>public/manifest.json</code> 的站点名兜底值同样是 <code>MoonTV</code>。</td>
+        <td><span class="chip ok">强</span></td>
+      </tr>
+      <tr>
+        <td class="num">E8</td><td>作者身份</td>
+        <td>MoonTV <span class="path">LICENSE#L3</span> 版权人为 <code>senshinya</code>；LunaTV 唯一提交作者为 <code>senshinya &lt;155552943+senshinya@users.noreply.github.com&gt;</code>（2025-08-22）。两仓库均被压成<strong>单提交</strong>快照（MoonTV 1 commit / LunaTV 1 commit），LunaTV README 自称「本项目为空项目」——提交历史被有意清洗，因此<strong>无法用提交序列定位派生点</strong>。</td>
+        <td><span class="chip p1">中</span></td>
+      </tr>
+      <tr>
+        <td class="num">E9</td><td>版本线</td>
+        <td>MoonTV：<code>package.json 0.1.0</code>、<code>VERSION.txt=20250804231933</code>；LunaTV：<code>VERSION.txt=3.1.2</code>，镜像另发布 <code>v100.1.0</code>–<code>v100.1.3</code>。版本号独立重置与并行演进，和 E2/E3 的"同源不同修订"一致。</td>
+        <td><span class="chip p2">弱-中</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>A.2 关键证据：<code>start.js</code> 的实际差异</h3>
+  <p>把镜像里跑起来的启动脚本与 MoonTV 源码对齐后，差异只有三类，且都不是功能性重写：</p>
+  <pre style="background:#fbfcfd;border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow:auto;font-size:12px;line-height:1.6;font-family:var(--mono);color:#344054">- const TARGET_URL = `http://${process.env.HOSTNAME || 'localhost'}:${
+-   process.env.PORT || 3000
+- }/login`;
++ const TARGET_URL = `http://${process.env.HOSTNAME || 'localhost'}:${process.env.PORT || 3000
++   }/login`;
+
+-       // 服务器启动后，立即执行一次 cron 任务
+-       executeCronJob();
++       setTimeout(() => {
++         // 服务器启动后，立即执行一次 cron 任务
++         executeCronJob();
++       }, 3000);
+
+- const cronUrl = `http://${process.env.HOSTNAME || 'localhost'}:${
+-   process.env.PORT || 3000
+- }/api/cron`;
++ const cronUrl = `http://${process.env.HOSTNAME || 'localhost'}:${process.env.PORT || 3000
++   }/api/cron`;</pre>
+  <p style="font-size:13px;color:var(--ink-3);margin-top:-4px">两者共享：<code>require('./server.js')</code> 启动 standalone、每秒轮询 <code>/login</code> 直到 2xx、成功后每小时调一次 <code>/api/cron</code>、<code>req.setTimeout(2000)</code> 探活与 <code>30000</code> 任务超时、以及全部中文日志。这种「连注释和超时数值都一样」的重合，只能由复制修改产生。</p>
+
+  <h3>A.3 未能证实与已排除</h3>
+  <div class="grid2">
+    <div class="box">
+      <h4>未能证实</h4>
+      <ul>
+        <li>LunaTV 的 <code>.next/standalone</code> 编译产物与 MoonTV 同版本构建产物无法逐字节比对（构建时间、Node/pnpm 版本不同）。</li>
+        <li>私有源码仓库（workflow 中 <code>secrets.REPO_URL</code> 指向）不可访问，无法比对 <code>src/</code> 目录。</li>
+        <li>派生点（fork 自哪个 commit）因两仓库均被压成单提交而不可考。</li>
+      </ul>
+    </div>
+    <div class="box">
+      <h4>已排除的解释</h4>
+      <ul>
+        <li><strong>「独立实现、只是长得像」</strong>：E1 的字节级资产一致与 E2/E3 的同文件修订关系无法用趋同解释。</li>
+        <li><strong>「只是共用模板/脚手架」</strong>：E4 的 <code>DOCKER_ENV</code>、<code>start.js</code> 轮询逻辑、<code>generate-manifest.js</code> 图标清单均属项目专有，不是通用模板。</li>
+        <li><strong>「只是文档抄了」</strong>：E2/E3 是镜像内运行的代码，不是文档。</li>
+      </ul>
+    </div>
+  </div>
+
+  <h3>A.4 对闭源分发与 LICENSE 处理的影响</h3>
+  <p>先给定性结论，再给可选路径。以下是对<strong>义务结构</strong>的分析，不构成法律意见，最终需你或法务确认。</p>
+  <ul>
+    <li><strong>「闭源」本身不违反 MIT。</strong> MIT 允许再分发、允许修改、也允许以目标代码形式分发而不公开源码。所以 LunaTV「只发镜像不发源码」这件事，在 MIT 框架下是可行的。</li>
+    <li><strong>真正未履行的是 MIT 的保留义务。</strong> MIT 第 1 条要求：在软件的所有副本或实质性部分中，保留上述版权声明与本许可声明。当前 LunaTV 仓库没有 LICENSE 文件、镜像内也未见许可文本与 <code>Copyright (c) 2025 senshinya</code> 声明——而 E2/E3 已证明镜像内含 MoonTV 的受版权保护代码，这构成<strong>未随附许可与版权声明</strong>的风险，而不是「闭源违规」。</li>
+    <li><strong>镜像 label 的 CC BY-NC-SA 声明加剧了冲突。</strong> 镜像 <code>org.opencontainers.image.description</code> 写「本项目采用 CC BY-NC-SA 协议，禁止任何商业化行为，任何衍生项目必须保留本项目地址并以相同协议开源」，而 <code>licenses</code> 字段为 <code>NOASSERTION</code>、README 又声称 MIT。同一作品出现三种互斥的授权表述，下游无法确定可用范围；且 MIT 代码不能由非版权人单方面改以 CC 协议对外授权。</li>
+    <li><strong>授权码（AUTH_TOKEN）与 MIT 不冲突。</strong> 一机一码属于分发与运营层面的技术措施，MIT 不禁止；但若对授权收费或限制商用，而作品又包含 MIT 代码，则该限制只能约束 LunaTV 自己新增的部分，不能回溯约束上游 MIT 部分。</li>
+  </ul>
+
+  <h3>A.5 三条可选路径（按合规成本从低到高）</h3>
+  <table>
+    <thead><tr><th>路径</th><th>做法</th><th>适用前提</th><th>对现有声明的影响</th></tr></thead>
+    <tbody>
+      <tr>
+        <td><strong>① 承认衍生，保留 MIT</strong><br><span class="chip ok">推荐</span></td>
+        <td>仓库根新增 <code>LICENSE</code>（MIT 全文 + <code>Copyright (c) 2025 senshinya</code> 与 LunaTV 自身版权行）；README 改为「本项目基于 MoonTV（MIT）修改，衍生部分同样以 MIT 提供；闭源仅指不公开源码，不改变 MIT 义务」；镜像 label 的 <code>licenses</code> 改为 <code>MIT</code>；Dockerfile 增加 <code>COPY LICENSE NOTICE /app/</code>，使每个镜像副本都携带声明。</td>
+        <td>确认 E2/E3 的代码来源，且愿公开承认血缘。</td>
+        <td>MIT 徽章从此成立；删除自相矛盾的 CC BY-NC-SA 表述；「闭源」措辞需限定为「不公开源码」。</td>
+      </tr>
+      <tr>
+        <td><strong>② 转为专有许可</strong></td>
+        <td>删除 MIT 徽章与失效的 <code>LICENSE</code> 链接，改为明确的专有条款（许可范围、禁止转售、终止条件、无担保）；同时在 NOTICE 中保留上游 MIT 声明与代码来源说明。</td>
+        <td>仍需承认含 MIT 代码——专有条款只能覆盖新增部分，不能消除既有保留义务。</td>
+        <td>不能再声称 MIT；须补齐上游声明，否则风险不降反升（对外表述与内部事实相反）。</td>
+      </tr>
+      <tr>
+        <td><strong>③ 取得权利人书面许可后彻底闭源</strong></td>
+        <td>由 <code>senshinya</code>（MoonTV 版权人，同时是 LunaTV 提交作者）出具书面确认：同意以非 MIT 条款分发含其代码的作品，或声明 LunaTV 为其本人作品、相关代码未受第三方约束。据此统一为单一许可表述。</td>
+        <td>能确认两仓库为同一权利人（E8 支持这一点，但需书面化）。</td>
+        <td>可保留「闭源 + 授权码」模式，但 CC BY-NC-SA 的「相同协议开源」要求仍需从 label 中移除，避免自相矛盾。</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="callout">
+    <p><b>无论选择哪条路径，都需同步处理品牌残留：</b>README 标题/正文/默认站名/版权署名、compose 服务名、授权机器人名称、镜像内 <code>manifest.json</code> 兜底值中的 <code>MoonTV</code> 字样。否则「授权主体是谁、许可约束哪个作品」在文本上始终不可判定。</p>
+  </div>
+
+  <p style="color:var(--ink-3);font-size:13px">取证说明：资产哈希、README/工作流相似度由本地脚本计算；镜像元数据与镜像内文件经 GHCR 匿名拉取（<code>ghcr.io/moontechlab/lunatv:latest</code>）后解包比对，未执行镜像、未联网运行其代码。比对产物保存在临时目录，未写入任何仓库。</p>
 </section>
 
 <section>
