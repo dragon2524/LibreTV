@@ -1,0 +1,528 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>影视与内容仓库合规评审 · 2026-12-18</title>
+<style>
+  :root{
+    --ink:#14181f; --ink-2:#3d4654; --ink-3:#6b7686;
+    --line:#e2e6ec; --bg:#f6f7f9; --card:#fff;
+    --p0:#b42318; --p0-bg:#fef3f2; --p0-line:#fecdca;
+    --p1:#b54708; --p1-bg:#fffaeb; --p1-line:#fedf89;
+    --p2:#175cd3; --p2-bg:#eff8ff; --p2-line:#b2ddff;
+    --ok:#067647; --ok-bg:#ecfdf3; --ok-line:#abefc6;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    font-size:15px; line-height:1.7; -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1120px; margin:0 auto; padding:40px 24px 80px}
+  header.hero{
+    background:linear-gradient(135deg,#101828 0%,#1d2939 55%,#243b53 100%);
+    color:#fff; border-radius:16px; padding:36px 36px 30px; margin-bottom:28px;
+  }
+  header.hero .kicker{font-size:12px; letter-spacing:.14em; text-transform:uppercase; color:#98a2b3; margin-bottom:10px}
+  header.hero h1{margin:0 0 12px; font-size:29px; line-height:1.35; font-weight:650}
+  header.hero p{margin:0; color:#cbd5e1; font-size:14px; max-width:820px}
+  .meta{display:flex; flex-wrap:wrap; gap:8px; margin-top:20px}
+  .meta span{
+    font-size:12px; color:#d0d5dd; background:rgba(255,255,255,.08);
+    border:1px solid rgba(255,255,255,.14); border-radius:999px; padding:4px 11px;
+  }
+  .stats{display:grid; grid-template-columns:repeat(4,1fr); gap:14px; margin:0 0 30px}
+  .stat{background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 18px}
+  .stat b{display:block; font-size:26px; line-height:1.25; font-variant-numeric:tabular-nums}
+  .stat small{color:var(--ink-3); font-size:12px}
+  .stat.p0 b{color:var(--p0)} .stat.p1 b{color:var(--p1)} .stat.p2 b{color:var(--p2)}
+  section{background:var(--card); border:1px solid var(--line); border-radius:14px; padding:28px 30px; margin-bottom:22px}
+  h2{font-size:20px; margin:0 0 6px; letter-spacing:-.01em}
+  h2 .num{color:var(--ink-3); font-variant-numeric:tabular-nums; margin-right:8px; font-weight:500}
+  h3{font-size:16px; margin:26px 0 8px}
+  h3:first-of-type{margin-top:14px}
+  .sub{color:var(--ink-3); font-size:13px; margin:0 0 18px}
+  p{margin:10px 0}
+  ul,ol{margin:10px 0; padding-left:22px}
+  li{margin:5px 0}
+  code{
+    font-family:var(--mono); font-size:.87em; background:#f2f4f7; color:#344054;
+    padding:1px 5px; border-radius:4px; white-space:nowrap;
+  }
+  .path{font-family:var(--mono); font-size:.86em; color:#344054; background:#f8fafc;
+    border:1px solid var(--line); border-radius:4px; padding:1px 5px; white-space:nowrap}
+  .chip{
+    display:inline-block; font-size:11px; font-weight:650; letter-spacing:.04em;
+    padding:2px 8px; border-radius:999px; border:1px solid transparent; vertical-align:2px;
+  }
+  .chip.p0{color:var(--p0); background:var(--p0-bg); border-color:var(--p0-line)}
+  .chip.p1{color:var(--p1); background:var(--p1-bg); border-color:var(--p1-line)}
+  .chip.p2{color:var(--p2); background:var(--p2-bg); border-color:var(--p2-line)}
+  .chip.ok{color:var(--ok); background:var(--ok-bg); border-color:var(--ok-line)}
+  .callout{border-left:3px solid var(--p0); background:var(--p0-bg); border-radius:0 10px 10px 0; padding:14px 18px; margin:16px 0}
+  .callout.info{border-left-color:var(--p2); background:var(--p2-bg)}
+  .callout.ok{border-left-color:var(--ok); background:var(--ok-bg)}
+  .callout p{margin:4px 0}
+  .callout b{font-weight:650}
+  table{width:100%; border-collapse:collapse; margin:16px 0; font-size:13.5px}
+  th,td{text-align:left; padding:10px 12px; border-bottom:1px solid var(--line); vertical-align:top}
+  th{background:#f9fafb; font-size:12px; letter-spacing:.03em; color:var(--ink-2); font-weight:650; white-space:nowrap}
+  tr:last-child td{border-bottom:none}
+  td.num{font-variant-numeric:tabular-nums; color:var(--ink-3); white-space:nowrap; font-family:var(--mono); font-size:12px}
+  .chain{display:grid; gap:8px; margin:14px 0}
+  .chain .node{
+    font-family:var(--mono); font-size:12.5px; background:#fbfcfd; border:1px solid var(--line);
+    border-left:3px solid #98a2b3; border-radius:6px; padding:9px 12px; color:#344054;
+  }
+  .chain .node b{font-family:inherit; color:var(--p0)}
+  .grid2{display:grid; grid-template-columns:1fr 1fr; gap:16px}
+  .box{border:1px solid var(--line); border-radius:10px; padding:16px 18px; background:#fbfcfd}
+  .box h4{margin:0 0 8px; font-size:14px}
+  .box ul{margin:6px 0 0}
+  footer{color:var(--ink-3); font-size:12.5px; text-align:center; padding-top:8px}
+  .tag{font-size:12px; color:var(--p1); background:var(--p1-bg); border:1px solid var(--p1-line); border-radius:4px; padding:0 5px}
+  @media (max-width:760px){
+    .stats{grid-template-columns:repeat(2,1fr)}
+    .grid2{grid-template-columns:1fr}
+    section{padding:22px 18px}
+    header.hero{padding:26px 20px}
+    table{font-size:12.5px}
+    th,td{padding:8px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="hero">
+  <div class="kicker">内容合规评审 · 只读</div>
+  <h1>影视与内容仓库合规评审<br>MoonTV / LibreTV / LunaTV / cheapairport</h1>
+  <p>按「全部优化」目标，核对三套影视项目的版权声明、PASSWORD 强制策略与 LunaTV 授权码约束，并区分 cheapairport 中可作技术依据的内容与纯推广内容。本评审只输出结论与建议，未改动任何代码或配置，不代为做法律判断。</p>
+  <div class="meta">
+    <span>评审日期 2026-12-18</span>
+    <span>范围 4 个仓库</span>
+    <span>方式 静态阅读 / 无部署 / 无动态测试</span>
+    <span>结论 21 项风险 · 建议 19 条</span>
+  </div>
+</header>
+
+<div class="stats">
+  <div class="stat p0"><b>4</b><small>P0 需立即处理（声明与实践冲突）</small></div>
+  <div class="stat p1"><b>9</b><small>P1 应在本轮优化内修复</small></div>
+  <div class="stat p2"><b>8</b><small>P2 文案/一致性，可批量处理</small></div>
+  <div class="stat"><b>5</b><small>需用户拍板的授权/定位问题</small></div>
+</div>
+
+<section>
+  <h2><span class="num">01</span>结论速览</h2>
+  <p class="sub">三条硬结论决定了后续派单优先级，其余问题都是修补。</p>
+
+  <div class="callout">
+    <p><b>1. LibreTV 的「PASSWORD 强制」只是前端门槛，不是访问控制。</b></p>
+    <p>页面把 <code>sha256(PASSWORD)</code> 直接写进 HTML，同一哈希又被当作代理接口的鉴权令牌使用，且四个部署入口中有三个不校验目标域名。任何访客拿到页面源码即可把实例当开放代理使用——README「为避免版权纠纷，必须设置 PASSWORD」所主张的风险隔离在架构上不成立。</p>
+  </div>
+
+  <div class="callout">
+    <p><b>2. LunaTV 的授权体系自相矛盾且披露不足。</b></p>
+    <p>README 同时声明「闭源」与「MIT / LICENSE」，而仓库里没有 LICENSE 文件；<code>AUTH_TOKEN</code> 一机一码、依赖 Telegram 机器人申领，CHANGELOG 已证实存在机器码与授权心跳，但 README 全文未披露上报字段、频率与失败行为。这既是授权可追溯性问题，也是数据合规披露缺口。</p>
+  </div>
+
+  <div class="callout info">
+    <p><b>3. cheapairport 是推广型内容，不是技术资料。</b></p>
+    <p>8 个服务商入口全部带返佣参数（<code>?code=</code> / <code>?register=</code>），另有 4 个有时效的优惠码与无法复核的测速截图。全仓库只有 3 类内容可作技术参考：客户端官方仓库链接、线路类型的术语用法、以及「多备、月付」这类通用风险提示。同时缺广告标识、免责声明、更新日期与 LICENSE。</p>
+  </div>
+
+  <p style="margin-top:18px">MoonTV 是四者中唯一在<strong>服务端</strong>完成 PASSWORD 强制与签名校验的项目（<span class="path">src/middleware.ts</span>），其风险集中在「密码如何被保存」与「免责声明只有一处可被清空的载体」，而非是否强制。</p>
+</section>
+
+<section>
+  <h2><span class="num">02</span>MoonTV</h2>
+  <p class="sub">MIT · Next.js 14 · 服务端鉴权最完整 · 风险等级：中</p>
+
+  <h3>2.1 现状与做得对的部分</h3>
+  <ul>
+    <li><span class="chip ok">可用</span> 未设置 <code>PASSWORD</code> 时，中间件直接重定向到 <span class="path">/warning</span> 风险提示页，而不是放行：<span class="path">src/middleware.ts#L17-L21</span>；提示页明确列出「可能收到相关权利方的法律通知」等四条风险：<span class="path">src/app/warning/page.tsx#L54-L71</span>。</li>
+    <li><span class="chip ok">可用</span> 非 localstorage 部署用 HMAC 签名校验身份，而非明文比对：<span class="path">src/middleware.ts#L40-L59</span>、<span class="path">src/middleware.ts#L63-L98</span>。</li>
+    <li><span class="chip ok">可用</span> 有独立的「安全与隐私提醒」章节，含「防范版权风险」「仅供个人使用」「不在中国大陆地区提供服务」：<span class="path">README.md#L295-L316</span>、<span class="path">README.md#L283</span>。</li>
+    <li><span class="chip ok">可用</span> 站点公告默认即为免责文案（<span class="path">README.md#L215</span>），对外可见性优于只在仓库里写声明。</li>
+  </ul>
+
+  <h3>2.2 风险点</h3>
+  <table>
+    <thead><tr><th>级别</th><th>位置</th><th>问题</th></tr></thead>
+    <tbody>
+      <tr>
+        <td><span class="chip p1">P1</span></td>
+        <td><span class="path">src/app/api/login/route.ts#L104-L121</span></td>
+        <td>localstorage 模式把<strong>站长明文密码</strong>写入 <code>auth</code> cookie，且 <code>httpOnly:false</code>（注释说明为 PWA 需要）。任何一次 XSS、或用户把实例分享给他人，都等同于交出站长密码；这与 README「设置密码可以限制访问范围」的承诺存在落差。</td>
+      </tr>
+      <tr>
+        <td><span class="chip p1">P1</span></td>
+        <td><span class="path">src/middleware.ts#L134-L138</span> + <span class="path">src/app/api/cron/route.ts#L9-L30</span></td>
+        <td><span class="path">/api/cron</span> 被 matcher 显式排除认证，GET 即可触发 <code>refreshRecordAndFavorites()</code> 写库任务。无需任何凭据，可被任意人反复调用造成资源滥用，也让「部署者已做访问控制」的说法不完整。</td>
+      </tr>
+      <tr>
+        <td><span class="chip p2">P2</span></td>
+        <td><span class="path">src/app/api/server-config/route.ts#L9-L18</span></td>
+        <td>公开接口返回站点名与存储类型，泄露部署形态（低敏感，但属于不必要的信息暴露）。</td>
+      </tr>
+      <tr>
+        <td><span class="chip p1">P1</span></td>
+        <td><span class="path">config.json#L3-L88</span></td>
+        <td>内置 20 个采集源，其中 3 个为 <code>http://</code> 明文源（<span class="path">config.json#L5</span>、<span class="path">#L15</span>、<span class="path">#L27</span>）；配置文件只有 <code>key/api/name/detail</code> 字段，没有来源合法性、授权状态或联系方式的登记位，20 个上游的权利状态在仓库内完全不可追溯。</td>
+      </tr>
+      <tr>
+        <td><span class="chip p1">P1</span></td>
+        <td><span class="path">README.md#L215</span> + 全站页脚</td>
+        <td>免责内容的实际载体只有 <code>ANNOUNCEMENT</code> 环境变量这一处，站长可随时清空或改写，且不存在不可关闭的页脚/关于页声明、也没有版权方投诉入口。对比 LibreTV 有 <span class="path">about.html</span> 投诉机制，MoonTV 缺「通知—删除」链路。</td>
+      </tr>
+      <tr>
+        <td><span class="chip p2">P2</span></td>
+        <td><span class="path">LICENSE#L3</span> vs <span class="path">README.md#L320</span></td>
+        <td>LICENSE 署名「Copyright (c) 2025 senshinya」，README 署名「© 2025 MoonTV &amp; Contributors」。MIT 要求保留版权声明，两处主体不一致会让下游追溯授权来源时产生歧义。</td>
+      </tr>
+      <tr>
+        <td><span class="chip p2">P2</span></td>
+        <td><span class="path">README.md#L292</span></td>
+        <td>致谢中写明「由此启发」自 LibreTV（Apache-2.0），但本仓库仅 MIT。若确有代码复用，需按 Apache-2.0 §4 保留上游声明并标注修改；若仅为思路借鉴，建议措辞改为「受其启发（无代码复用）」以消除歧义。</td>
+      </tr>
+      <tr>
+        <td><span class="chip p2">P2</span></td>
+        <td><span class="path">README.md#L283</span> + 部署章节</td>
+        <td>声明「不在中国大陆地区提供服务」，但正文同时提供 Vercel / Cloudflare 一键部署引导，代码层面无任何地域限制。声明与可执行性之间缺少一个「部署前确认」环节。</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>2.3 修改建议</h3>
+  <ol>
+    <li><strong>会话化 Cookie</strong>：把 <span class="path">src/app/api/login/route.ts#L104-L121</span> 的 <code>includePassword=true</code> 分支改为签发服务端会话（随机 sessionId + Redis/KV），cookie 设 <code>httpOnly:true</code>；PWA 若需要读取状态，另开一个只含 <code>role/exp</code> 的非敏感 cookie。</li>
+    <li><strong>给 cron 加密钥</strong>：<span class="path">src/app/api/cron/route.ts</span> 增加 <code>CRON_SECRET</code> 校验（请求头或 query），README 环境变量表补一行说明；matcher 保持排除但接口内部鉴权。</li>
+    <li><strong>免责载体双轨</strong>：除 <code>ANNOUNCEMENT</code> 外，在 <span class="path">src/app</span> 布局层加不可关闭的页脚声明 + 独立的「版权与投诉」页（含真实可达邮箱与响应时限），并在 README 中注明「公告可改，页脚声明不可关闭」。</li>
+    <li><strong>源站登记字段</strong>：<span class="path">config.json</span> 为每个 <code>api_site</code> 增加可选字段 <code>provider_contact</code> / <code>license_note</code>，并在 README 配置说明中要求站长填写；同时把 3 个 <code>http://</code> 源改为 https 或标注风险。</li>
+    <li><strong>统一署名</strong>：LICENSE 与 README 采用同一版权主体，并在 README License 章节补一句「上游素材/接口版权归各提供方所有」。</li>
+  </ol>
+</section>
+
+<section>
+  <h2><span class="num">03</span>LibreTV</h2>
+  <p class="sub">Apache-2.0 · 纯静态 + 多平台 serverless 代理 · 风险等级：高</p>
+
+  <h3>3.1 关键事实链：PASSWORD 的实际强度</h3>
+  <p>四个环节串起来即可证明「必须设置 PASSWORD」并未带来等效的访问控制：</p>
+  <div class="chain">
+    <div class="node">① 页面把 <b>sha256(PASSWORD) 明文注入 HTML</b>，对所有访客可见<br><span class="path">index.html#L436</span> · <span class="path">middleware.js#L28-L37</span> · <span class="path">server.mjs#L54-L65</span> · <span class="path">functions/_middleware.js#L12-L18</span> · <span class="path">netlify/edge-functions/inject-env.js#L32-L40</span></div>
+    <div class="node">② 前端把这同一个哈希当作代理令牌使用<br><span class="path">js/proxy-auth.js#L49-L51</span>（无本地密码时直接取 <code>window.__ENV__.PASSWORD</code>）</div>
+    <div class="node">③ 服务端只校验「哈希是否相等」，不区分会话、不校验来源、无频率限制<br><span class="path">api/proxy/[...path].mjs#L306-L336</span> · <span class="path">server.mjs#L122-L153</span> · <span class="path">netlify/functions/proxy.mjs#L92-L120</span></div>
+    <div class="node">④ CORS 全通配 + 仅自托管入口做目标域名限制<br><span class="path">api/proxy/[...path].mjs#L348</span> · <span class="path">server.mjs#L103-L113</span>（<code>BLOCKED_HOSTS</code> 只在这里生效，Vercel / Netlify / Cloudflare 三个入口均未引用）</div>
+  </div>
+  <div class="callout">
+    <p><b>后果：</b>任何访客 <code>view-source</code> 取到哈希后，即可跨域调用 <code>/proxy/&lt;任意 http(s) URL&gt;?auth=&lt;哈希&gt;</code>，把实例当作无白名单的开放代理或盗链中转。带宽成本、被代理内容的合法性责任都落在部署者身上；而 <span class="path">js/password.js#L46-L66</span> 的密码弹窗只拦「顺手点开的人」，无法拦截脚本。</p>
+  </div>
+
+  <h3>3.2 其余风险点</h3>
+  <table>
+    <thead><tr><th>级别</th><th>位置</th><th>问题</th></tr></thead>
+    <tbody>
+      <tr>
+        <td><span class="chip p0">P0</span></td>
+        <td><span class="path">js/config.js#L123</span> · <span class="path">js/app.js#L114-L155</span></td>
+        <td><code>HIDE_BUILTIN_ADULT_APIS = false</code>，配合「黄色内容过滤」开关（<span class="path">index.html#L130-L135</span>），关闭过滤后界面直接出现「黄色资源采集站」分组与 18+ 标记。这类源同时叠加两项风险：内容违法性，以及源站本身不具备可核验的授权。</td>
+      </tr>
+      <tr>
+        <td><span class="chip p0">P0</span></td>
+        <td><span class="path">about.html#L129</span></td>
+        <td>版权投诉邮箱为 <code>troll@pissmail.com</code>——占位/戏谑地址。整份「版权声明与投诉机制」（<span class="path">about.html#L91-L138</span>）因此无法实际履行，通知—删除流程在最关键的一步断裂，声明反而可能被认定为「明知而放任」。</td>
+      </tr>
+      <tr>
+        <td><span class="chip p1">P1</span></td>
+        <td><span class="path">.env.example#L3</span> · <span class="path">README.md#L92</span> · <span class="path">docker-compose.yml#L8</span></td>
+        <td>示例口令为 <code>111111</code> 与 <code>your_password</code>，README 的 compose 片段写成 <code>${PASSWORD:-111111}</code>，注释却仍是「默认为 your_password」。复制即用的弱口令在「必须设置密码以避免版权纠纷」的语境下属于实质失效。</td>
+      </tr>
+      <tr>
+        <td><span class="chip p1">P1</span></td>
+        <td><span class="path">README.md#L15</span> · 仓库根目录</td>
+        <td>声明「基于 bestK/tv 重构」，LICENSE 为 Apache-2.0（附录署名 LibreTV Team），但仓库内无 NOTICE、无上游版权行、未按 §4(b) 声明「已修改」。若上游为 Apache-2.0，现有做法不满足保留义务；若上游为其他许可证，则当前 Apache-2.0 单许可本身需要复核。<span class="tag">需用户确认上游许可证</span></td>
+      </tr>
+      <tr>
+        <td><span class="chip p1">P1</span></td>
+        <td><span class="path">js/password.js#L55-L59</span> · <span class="path">js/config.js#L9-L12</span></td>
+        <td>验证状态与密码哈希共存于 localStorage，有效期 90 天。任何能执行 JS 的第三方脚本（含被代理注入的内容）都可读取并复用该哈希，验证状态无法撤销，除非用户手动清理。</td>
+      </tr>
+      <tr>
+        <td><span class="chip p2">P2</span></td>
+        <td><span class="path">README.md#L29-L33</span> · <span class="path">index.html#L355-L379</span> · <span class="path">about.html#L103-L107</span> · 页脚</td>
+        <td>免责文案分散四处且措辞不一致：README 称「仅供学习和个人使用」，页面称「仅提供视频搜索服务」，弹窗另强调「广告风险」。缺少统一版本、缺少年龄限制、缺少「不得用于商业/公开服务」的站内可见表述。</td>
+      </tr>
+      <tr>
+        <td><span class="chip p2">P2</span></td>
+        <td><span class="path">js/config.js#L16-L21</span> · <span class="path">index.html#L395-L408</span> · <span class="path">robots.txt</span></td>
+        <td>对外定位矛盾：<code>robots.txt</code> 全站 <code>Disallow: /</code>，但页面同时写 JSON-LD 结构化数据并在配置里指向公开门户 <code>libretv.is-an.org</code>。要么是私有实例（则应去掉 SEO 资产），要么是公开服务（则「仅个人使用」不成立），当前两头都不占。</td>
+      </tr>
+      <tr>
+        <td><span class="chip p2">P2</span></td>
+        <td><span class="path">js/config.js#L28</span> · <span class="path">js/config.js#L30</span> · <span class="path">js/customer_site.js#L1-L6</span></td>
+        <td><code>API_SITES.testSource</code> 标记 <code>adult: true</code> 且地址为 example.com；注释保留外站采集列表地址；<code>CUSTOMER_SITES</code> 混入生产默认值。默认配置里残留测试/外链痕迹，不利于向站长说明「本实例到底接入了哪些源」。</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>3.3 修改建议</h3>
+  <ol>
+    <li><strong>（P0）移除页面内哈希，改为服务端会话</strong>：删除 <span class="path">index.html#L436</span> 的注入占位，改为 <code>/api/session</code> 登录换取 HttpOnly cookie；代理侧校验会话（短时 HMAC 签名 + 服务端可撤销），不再把 <code>sha256(PASSWORD)</code> 当作长期 bearer token。四处注入点（<span class="path">middleware.js</span>、<span class="path">server.mjs</span>、<span class="path">functions/_middleware.js</span>、<span class="path">netlify/edge-functions/inject-env.js</span>）同步移除。</li>
+    <li><strong>（P0）补目标白名单</strong>：在 <span class="path">api/proxy/[...path].mjs</span>、<span class="path">netlify/functions/proxy.mjs</span>、<span class="path">functions/proxy/[[path]].js</span> 三处复用 <span class="path">server.mjs#L103-L119</span> 的 <code>BLOCKED_HOSTS/BLOCKED_IP_PREFIXES</code> 逻辑，并进一步改为 <strong>allowlist</strong>（仅放行 config 中已登记源站与播放域名）；同时把 <span class="path">api/proxy/[...path].mjs#L348</span> 的 <code>*</code> 改为实例自身域名。</li>
+    <li><strong>（P0）替换投诉邮箱</strong>：<span class="path">about.html#L129</span> 换成真实可达邮箱，并在此页补「收到通知后 XX 小时内下架」的时限承诺；同时把该机制链接放到页脚，确保每页可达。</li>
+    <li><strong>（P0）成人源默认关闭</strong>：<span class="path">js/config.js#L123</span> 改为 <code>true</code>，并在 README「自定义配置」中说明如何显式开启及开启后的法律风险提示。</li>
+    <li><strong>（P1）消除弱默认</strong>：<span class="path">.env.example#L3</span> 改为空值并注释「必须设置为 12 位以上随机串」；<span class="path">README.md#L92</span> 的 <code>${PASSWORD:-111111}</code> 改为 <code>${PASSWORD:?PASSWORD required}</code>，使 compose 未设置时直接失败；同步修正该行注释（现写「默认为 your_password」，与值不符）。</li>
+    <li><strong>（P1）补齐 Apache-2.0 义务</strong>：新增 <code>NOTICE</code>，写明上游项目、许可证与「本项目对原作品做了修改」；在 <span class="path">README.md#L15</span> 保留上游版权行与仓库地址。执行前需先确认上游许可证。</li>
+    <li><strong>（P2）统一免责文案</strong>：以 <span class="path">about.html</span> 为唯一权威版本，README / 页脚 / 弹窗引用同一段文字；补充「仅限个人使用、不得公开或商业部署、18 岁以下不得使用」。</li>
+    <li><strong>（P2）清理默认配置</strong>：移除 <code>testSource</code>、外站采集列表注释与 <code>CUSTOMER_SITES</code> 中的生产源，改为 README 示例。</li>
+  </ol>
+</section>
+
+<section>
+  <h2><span class="num">04</span>LunaTV</h2>
+  <p class="sub">镜像分发 + 一机一码授权 · 无源码 · 风险等级：高（授权与数据披露）</p>
+
+  <h3>4.1 仓库实际形态</h3>
+  <p>非源码仓库：仅 <span class="path">README.md</span>、<span class="path">CHANGELOG</span>、<span class="path">VERSION.txt</span>、<span class="path">public/</span> 四张图与 <span class="path">.github/</span>。镜像地址 <code>ghcr.io/moontechlab/lunatv:latest</code>（<span class="path">README.md#L79</span>）。因此评审对象是<strong>授权条款与对外表述</strong>，不是实现。</p>
+
+  <h3>4.2 风险点</h3>
+  <table>
+    <thead><tr><th>级别</th><th>位置</th><th>问题</th></tr></thead>
+    <tbody>
+      <tr>
+        <td><span class="chip p0">P0</span></td>
+        <td><span class="path">README.md#L31</span> vs <span class="path">README.md#L14</span> / <span class="path">#L287</span></td>
+        <td>「本项目为闭源项目」与 MIT 徽章、<code>[MIT](LICENSE)</code> 链接同时存在，而仓库内<strong>没有 LICENSE 文件</strong>（README 的链接指向 404）。下游无法判断：能否二次分发 compose 文件、能否在镜像外做修改、商用是否被许可。</td>
+      </tr>
+      <tr>
+        <td><span class="chip p0">P0</span></td>
+        <td><span class="path">README.md#L1</span> · <span class="path">#L4</span> · <span class="path">#L225</span> · <span class="path">#L287</span></td>
+        <td>项目标识整体错位：标题仍是「MoonTV」、logo alt 为「MoonTV Logo」、默认站点名 <code>MoonTV</code>、版权署名「© 2025 MoonTV &amp; Contributors」。这使「LunaTV 的授权条款到底约束哪个作品」在文本上不可判定。<span class="tag">需用户确认血缘</span></td>
+      </tr>
+      <tr>
+        <td><span class="chip p1">P1</span></td>
+        <td><span class="path">README.md#L70</span> · <span class="path">#L224</span> · <span class="path">CHANGELOG#L23</span> · <span class="path">#L37</span> · <span class="path">#L47</span></td>
+        <td>授权机制仅一句话说明，且只在 CHANGELOG 里间接暴露「授权心跳」「机器码生成」。README 未披露：上报的域名、字段（是否含设备指纹/主机名）、频率、留存期限、断网宽限、授权被撤销后的行为与数据处理。对部署者而言这是不知情的数据外发；面向欧盟/中国用户时，设备标识符处理缺少告知基础。</td>
+      </tr>
+      <tr>
+        <td><span class="chip p1">P1</span></td>
+        <td><span class="path">README.md#L70</span></td>
+        <td>授权码经 Telegram 机器人申领并与 TG 号绑定。这意味着：授权方掌握部署者身份标识；企业内网无法使用 TG 时无替代路径；授权失效即服务不可用，且未见迁移/退款/申诉条款。</td>
+      </tr>
+      <tr>
+        <td><span class="chip p1">P1</span></td>
+        <td>全文</td>
+        <td>缺少版权方投诉入口与「通知—删除」流程（对比 LibreTV <span class="path">about.html#L121-L134</span>）。同时缺独立免责区块——现有免责仅内嵌在「安全与隐私提醒」的部署要求中（<span class="path">README.md#L271-L283</span>），可识别性弱。</td>
+      </tr>
+      <tr>
+        <td><span class="chip p2">P2</span></td>
+        <td><span class="path">README.md#L86</span> · <span class="path">#L121</span> · <span class="path">#L158</span></td>
+        <td>三处 compose 示例统一使用 <code>PASSWORD=admin_password</code>，复制即用弱口令；<code>AUTH_TOKEN=授权码</code> 为占位符但未说明格式，也无「如何验证已生效」的步骤。</td>
+      </tr>
+      <tr>
+        <td><span class="chip p2">P2</span></td>
+        <td><span class="path">README.md#L40</span> · <span class="path">#L283</span></td>
+        <td>明令禁止在境内社交平台宣传、声明不在中国大陆提供服务，但镜像公开、README 全中文引导，部署无任何前置确认。声明与分发方式之间存在张力，建议至少在文档顶部加「部署前确认地区与用途」。</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>4.3 修改建议</h3>
+  <ol>
+    <li><strong>（P0）先定性，再补文件</strong>：确认 LunaTV 与 MoonTV 的代码血缘后二选一——若为 MoonTV（MIT）衍生物，随镜像分发附上完整 MIT 文本与上游版权声明，并在 README 明确「闭源指不公开源码，不改变 MIT 义务」；若为独立实现，删除 MIT 徽章与失效链接，改为专有许可条款（许可范围、禁止转售、终止条件）。<span class="tag">不代为做法律结论</span></li>
+    <li><strong>（P0）统一项目标识</strong>：README 标题、logo alt、默认站点名、版权署名统一为 LunaTV（或统一说明「LunaTV 基于 MoonTV」），避免授权主体歧义。</li>
+    <li><strong>（P1）补授权披露章节</strong>：新增「授权与网络行为」小节，列明心跳目标域名、上报字段清单、频率、离线宽限、撤销后表现、数据保留期；若含设备指纹，明确其用途仅限授权核验。</li>
+    <li><strong>（P1）补投诉与免责</strong>：新增「版权声明与投诉」区块（真实邮箱 + 响应时限），并将免责条款从「安全提醒」中独立出来。</li>
+    <li><strong>（P2）示例口令</strong>：三处 compose 改为 <code>PASSWORD=${PASSWORD:?required}</code>，并在环境变量表补充 <code>AUTH_TOKEN</code> 的格式、获取前置条件与失效排查。</li>
+  </ol>
+</section>
+
+<section>
+  <h2><span class="num">05</span>cheapairport：内容可用性分级</h2>
+  <p class="sub">纯文档仓库（仅 README.md）· 无 LICENSE · 无免责声明 · 无更新日期 · 风险等级：中（推广性质）</p>
+
+  <h3>5.1 可作为技术依据的内容（3 类，占比极小）</h3>
+  <table>
+    <thead><tr><th>内容</th><th>位置</th><th>可用性判断</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>客户端官方发布页链接</td>
+        <td><span class="path">README.md#L199-L201</span></td>
+        <td><span class="chip ok">可引用</span> 指向 clash-verge-rev 与 ClashMetaForAndroid 的官方 release，可独立核验版本与来源，属中立技术引用。</td>
+      </tr>
+      <tr>
+        <td>线路类型术语：直连 / 中转 / 直连+中转</td>
+        <td><span class="path">README.md#L189-L193</span></td>
+        <td><span class="chip ok">可参考</span> 术语本身通用，但本文未给出定义与判定方法，只能作为命名参考，不能作为选型依据。</td>
+      </tr>
+      <tr>
+        <td>多备备用、优先月付以降低跑路风险</td>
+        <td><span class="path">README.md#L6</span></td>
+        <td><span class="chip ok">可参考</span> 属通用风险分散建议，与具体服务商无关。</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>5.2 仅属外部推广，不可作为技术依据（5 类）</h3>
+  <table>
+    <thead><tr><th>内容</th><th>位置</th><th>不可用原因</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>8 个服务商注册入口</td>
+        <td><span class="path">README.md#L25</span> #L46 #L60 #L79 #L93 #L108 #L129 #L142</td>
+        <td>全部带返佣/邀请参数（<code>?code=</code>、<code>?register=</code>），性质是推广链接而非中立来源；作者未披露佣金关系。</td>
+      </tr>
+      <tr>
+        <td>4 个优惠码</td>
+        <td><span class="path">README.md#L27</span> #L146-L148</td>
+        <td>有时效的促销信息，无法沉淀为可复用的技术结论。</td>
+      </tr>
+      <tr>
+        <td>套餐价格截图、测速与解锁截图</td>
+        <td><span class="path">README.md#L33-L35</span>、#L50-L55、#L68-L75 等 20 余处</td>
+        <td>图片托管在 GitHub user-attachments，属第三方资产、无采集方法与时间戳，既不可复核也不宜再分发。</td>
+      </tr>
+      <tr>
+        <td>主观评价</td>
+        <td><span class="path">README.md#L2</span>「性价比超高」、#L48「速度非常优秀」、#L64「非常不错」</td>
+        <td>无测量口径的结论性表述，无法验证；作为对外文案还涉及商业宣传的可识别性问题。</td>
+      </tr>
+      <tr>
+        <td>Telegram 频道、作者另一仓库、star-history 徽章</td>
+        <td><span class="path">README.md#L6</span> #L8 #L211</td>
+        <td>引流与背书元素，与技术内容无关。</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>5.3 内容质量问题与合规缺口</h3>
+  <ul>
+    <li><strong>价格数据自相矛盾</strong>：<span class="path">README.md#L172</span> 写「牛逼机场(21.9年付/200G/月)」，而正文 <span class="path">#L23</span> 标题为「6.9/月 1000G」。若被用于采购决策，属误导性信息。</li>
+    <li><strong>悬空引用</strong>：<span class="path">README.md#L191</span> 把「阿拉丁」列入中转机场，但全文无对应章节与入口。</li>
+    <li><strong>不可验证的地域背书</strong>：<span class="path">README.md#L195</span>「新疆地区可用」——对特定地区的可用性断言，既无法复核，也属敏感表述，建议直接删除。</li>
+    <li><strong>缺广告可识别性</strong>：全文无「广告」「含推广链接」「作者可能获得佣金」任一标识，而链接结构已构成返佣推广。</li>
+    <li><strong>无免责、无日期、无许可证</strong>：仓库仅有 README，缺「不构成推荐/不保证可用/价格以官网为准」的免责声明，缺最后更新日期，缺 LICENSE（即默认保留全部权利，他人不可转载）。</li>
+    <li><strong>域名可核验性差</strong>：<span class="path">README.md#L46</span> 使用 punycode（<code>xn--4gqx1hgtfdmt.com</code>），另有 <code>.lol / .my / .top</code> 等域名，运营主体不可核验。</li>
+    <li><strong>涉跨境代理服务推广</strong>：全站围绕「机场」（跨境网络代理）推荐展开。<span class="tag">合规风险提示，不作法律判断</span></li>
+  </ul>
+
+  <h3>5.4 修改建议</h3>
+  <ol>
+    <li>在 README 顶部加三行声明：① 本文含推广/返佣链接；② 价格为撰写时快照，以官网为准；③ 不构成购买建议，使用者自行判断当地法律法规。</li>
+    <li>删除 <span class="path">#L195</span> 的「新疆地区可用」，删除 <span class="path">#L191</span> 的「阿拉丁」或补全对应章节。</li>
+    <li>修正 <span class="path">#L172</span> 与 <span class="path">#L23</span> 的价格冲突，并统一标注「最后更新：YYYY-MM-DD」。</li>
+    <li>技术部分仅保留客户端官方仓库链接（<span class="path">#L199-L201</span>），把测速截图替换为「自测方法说明」；如保留截图，注明采集时间、工具与线路。</li>
+    <li>如该仓库对团队仅用于内部参考，建议在 README 首行标注「内部参考，不对外发布」，并停止在团队对外材料中引用。</li>
+  </ol>
+</section>
+
+<section>
+  <h2><span class="num">06</span>跨仓库共性问题</h2>
+  <p class="sub">四个仓库单独看各有各的问题，横向看是同一组结构性缺口。</p>
+  <div class="grid2">
+    <div class="box">
+      <h4>① 「仅供个人使用」是唯一合规支点，但无任何技术约束</h4>
+      <ul>
+        <li>MoonTV：声明不在中国大陆提供服务，无地域限制。</li>
+        <li>LibreTV：<code>robots.txt</code> 禁索引，却配 SEO 结构化数据与公开门户。</li>
+        <li>LunaTV：禁止境内宣传，镜像公开、中文引导。</li>
+        <li>cheapairport：纯推广，无任何使用边界说明。</li>
+      </ul>
+    </div>
+    <div class="box">
+      <h4>② 免责文案分散且互不一致</h4>
+      <ul>
+        <li>载体各异：README 章节 / 页脚 / 首次访问弹窗 / <code>ANNOUNCEMENT</code> 环境变量。</li>
+        <li>MoonTV 的公告可被站长清空，等于免责可被单方面移除。</li>
+        <li>四个仓库都缺「权利人投诉入口 + 响应时限」，LibreTV 有入口但邮箱是占位。</li>
+      </ul>
+    </div>
+    <div class="box">
+      <h4>③ PASSWORD 被当成万能凭据</h4>
+      <ul>
+        <li>LibreTV：同一哈希兼任页面口令、代理令牌、localStorage 凭据，且随页面下发。</li>
+        <li>MoonTV：同一字符串兼任登录密码、HMAC 签名密钥、localstorage 模式 cookie 明文。</li>
+        <li>建议统一为「服务端会话 + 可撤销 + 与内容凭据分离」。</li>
+      </ul>
+    </div>
+    <div class="box">
+      <h4>④ 内容源清单无授权登记</h4>
+      <ul>
+        <li>MoonTV <span class="path">config.json</span>：20 个采集源，仅 <code>key/api/name/detail</code> 四个字段。</li>
+        <li>LibreTV：内置源 + 成人源 + <span class="path">customer_site.js</span> 混入默认值。</li>
+        <li>LunaTV：空壳 + 订阅配置，源完全由站长填，无任何校验。</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2><span class="num">07</span>建议清单（可直接派单）</h2>
+  <p class="sub">按优先级排序；「位置」列可直接定位，便于其他角色落地。</p>
+  <table>
+    <thead><tr><th>ID</th><th>仓库</th><th>位置</th><th>建议动作</th><th>级别</th></tr></thead>
+    <tbody>
+      <tr><td class="num">L-01</td><td>LibreTV</td><td><span class="path">index.html#L436</span> + 4 处注入点</td><td>移除页面内哈希，改为服务端会话 + HttpOnly cookie</td><td><span class="chip p0">P0</span></td></tr>
+      <tr><td class="num">L-02</td><td>LibreTV</td><td><span class="path">api/proxy</span> / <span class="path">netlify/functions/proxy.mjs</span> / <span class="path">functions/proxy</span></td><td>补齐目标域名 allowlist 与 BLOCKED 逻辑，CORS 收窄</td><td><span class="chip p0">P0</span></td></tr>
+      <tr><td class="num">L-03</td><td>LibreTV</td><td><span class="path">about.html#L129</span></td><td>替换投诉邮箱为真实可达地址，补响应时限</td><td><span class="chip p0">P0</span></td></tr>
+      <tr><td class="num">L-04</td><td>LibreTV</td><td><span class="path">js/config.js#L123</span></td><td><code>HIDE_BUILTIN_ADULT_APIS</code> 默认改为 true</td><td><span class="chip p0">P0</span></td></tr>
+      <tr><td class="num">LN-01</td><td>LunaTV</td><td><span class="path">README.md#L31</span> / #L14 / #L287</td><td>确认血缘后补 LICENSE 或删 MIT 声明，二选一</td><td><span class="chip p0">P0</span></td></tr>
+      <tr><td class="num">LN-02</td><td>LunaTV</td><td><span class="path">README.md#L1</span> / #L4 / #L225 / #L287</td><td>统一项目标识为 LunaTV，消除授权主体歧义</td><td><span class="chip p0">P0</span></td></tr>
+      <tr><td class="num">C-01</td><td>cheapairport</td><td><span class="path">README.md</span> 顶部</td><td>加推广披露/时效/免责三行；删「新疆可用」</td><td><span class="chip p0">P0</span></td></tr>
+      <tr><td class="num">L-05</td><td>LibreTV</td><td><span class="path">.env.example#L3</span> / <span class="path">README.md#L92</span></td><td>去除 111111 弱默认，改用 <code>:?</code> 强制必填</td><td><span class="chip p1">P1</span></td></tr>
+      <tr><td class="num">L-06</td><td>LibreTV</td><td><span class="path">README.md#L15</span> + 根目录</td><td>补 NOTICE 与上游版权行，声明已修改</td><td><span class="chip p1">P1</span></td></tr>
+      <tr><td class="num">L-07</td><td>LibreTV</td><td><span class="path">js/password.js#L55-L59</span></td><td>验证状态与会话绑定，支持撤销，缩短 90 天 TTL</td><td><span class="chip p1">P1</span></td></tr>
+      <tr><td class="num">M-01</td><td>MoonTV</td><td><span class="path">src/app/api/login/route.ts#L104-L121</span></td><td>取消明文密码 cookie，改 httpOnly 服务端会话</td><td><span class="chip p1">P1</span></td></tr>
+      <tr><td class="num">M-02</td><td>MoonTV</td><td><span class="path">src/app/api/cron/route.ts#L9-L30</span></td><td>增加 <code>CRON_SECRET</code> 校验</td><td><span class="chip p1">P1</span></td></tr>
+      <tr><td class="num">M-03</td><td>MoonTV</td><td><span class="path">README.md#L215</span> + 布局层</td><td>增加不可关闭页脚声明与版权投诉页</td><td><span class="chip p1">P1</span></td></tr>
+      <tr><td class="num">LN-03</td><td>LunaTV</td><td><span class="path">README.md#L70</span> / #L224</td><td>新增「授权与网络行为」披露章节</td><td><span class="chip p1">P1</span></td></tr>
+      <tr><td class="num">LN-04</td><td>LunaTV</td><td>全文</td><td>补版权投诉入口与独立免责区块</td><td><span class="chip p1">P1</span></td></tr>
+      <tr><td class="num">L-08</td><td>LibreTV</td><td><span class="path">about.html</span> / README / 页脚</td><td>统一免责文案，补年龄与商用限制</td><td><span class="chip p2">P2</span></td></tr>
+      <tr><td class="num">L-09</td><td>LibreTV</td><td><span class="path">js/config.js#L16-L21</span> / #L28-L30</td><td>清理 testSource 与外站列表注释</td><td><span class="chip p2">P2</span></td></tr>
+      <tr><td class="num">M-04</td><td>MoonTV</td><td><span class="path">config.json#L5</span> / #L15 / #L27</td><td>3 个 http 明文源改 https 或标注风险</td><td><span class="chip p2">P2</span></td></tr>
+      <tr><td class="num">M-05</td><td>MoonTV</td><td><span class="path">LICENSE#L3</span> vs <span class="path">README.md#L320</span></td><td>统一版权署名主体</td><td><span class="chip p2">P2</span></td></tr>
+      <tr><td class="num">C-02</td><td>cheapairport</td><td><span class="path">README.md#L172</span> / #L191</td><td>修正价格冲突与悬空引用</td><td><span class="chip p2">P2</span></td></tr>
+      <tr><td class="num">C-03</td><td>cheapairport</td><td><span class="path">README.md</span></td><td>补最后更新日期与 LICENSE</td><td><span class="chip p2">P2</span></td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section>
+  <h2><span class="num">08</span>需你拍板的问题</h2>
+  <p class="sub">以下涉及授权归属与项目定位，属法律判断范畴，评审只提出问题与影响面，不代为定性。</p>
+  <table>
+    <thead><tr><th>#</th><th>问题</th><th>影响面</th></tr></thead>
+    <tbody>
+      <tr><td class="num">1</td><td>LunaTV 与 MoonTV 是否存在代码血缘？LunaTV 是否为 MoonTV（MIT）的衍生物？</td><td>决定 L/LN-01：闭源分发是否仍需随附 MIT 文本与上游声明；决定是否需要保留 MoonTV 署名。</td></tr>
+      <tr><td class="num">2</td><td>LibreTV 的上游 bestK/tv 采用什么许可证？本项目是否复用了其代码？</td><td>决定 L-06：Apache-2.0 单许可是否成立、NOTICE 与修改声明怎么写。</td></tr>
+      <tr><td class="num">3</td><td>三套影视项目是否继续公开托管？受众是否包含中国大陆用户？</td><td>决定是否需要技术层面的地域限制、年龄门槛，以及「不在中国大陆提供服务」这类声明是否保留。</td></tr>
+      <tr><td class="num">4</td><td>cheapairport 是否留在团队仓库清单中？对内参考还是对外发布？</td><td>决定 C-01/C-03 的处理力度：内部参考只需标注边界，对外发布则需完整广告披露与免责。</td></tr>
+      <tr><td class="num">5</td><td>成人内容采集源是否保留？</td><td>决定 L-04 是「默认关闭」还是「彻底移除」；后者对合规画像更干净，但会改变 LibreTV 的功能面。</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section>
+  <h2><span class="num">09</span>评审范围与方法</h2>
+  <p class="sub">结论基于静态阅读，未部署、未做动态渗透或抓包验证。</p>
+  <p><strong>已核对文件</strong>（节选，均为本次逐行阅读）：</p>
+  <ul>
+    <li>MoonTV：<span class="path">LICENSE</span>、<span class="path">README.md</span>、<span class="path">config.json</span>、<span class="path">src/middleware.ts</span>、<span class="path">src/app/api/login/route.ts</span>、<span class="path">src/app/api/cron/route.ts</span>、<span class="path">src/app/api/server-config/route.ts</span>、<span class="path">src/app/warning/page.tsx</span></li>
+    <li>LibreTV：<span class="path">LICENSE</span>、<span class="path">README.md</span>、<span class="path">.env.example</span>、<span class="path">docker-compose.yml</span>、<span class="path">middleware.js</span>、<span class="path">server.mjs</span>、<span class="path">api/proxy/[...path].mjs</span>、<span class="path">netlify/functions/proxy.mjs</span>、<span class="path">functions/_middleware.js</span>、<span class="path">js/password.js</span>、<span class="path">js/proxy-auth.js</span>、<span class="path">js/config.js</span>、<span class="path">js/app.js</span>、<span class="path">js/customer_site.js</span>、<span class="path">index.html</span>、<span class="path">about.html</span>、<span class="path">robots.txt</span></li>
+    <li>LunaTV：<span class="path">README.md</span>（全文）、<span class="path">CHANGELOG</span>（全文）、目录结构</li>
+    <li>cheapairport：<span class="path">README.md</span>（全文）、外链清单、git 分支状态</li>
+  </ul>
+  <div class="callout info">
+    <p><b>未覆盖：</b>镜像内部实现（LunaTV 闭源）、运行时鉴权行为（需实际部署验证）、上游许可证原文（离线环境无法核验）、以及各采集源站的实际授权状态。上述任一项若确认不同，相关结论需相应修正。</p>
+  </div>
+  <p style="color:var(--ink-3);font-size:13px">本评审未修改任何仓库文件；报告本身为新增的只读产物，位于 <span class="path">LibreTV/review/compliance-review-2026-12-18.html</span>，可随时删除。</p>
+</section>
+
+<footer>内容合规评审 · 2026-12-18 · 只读评审，不构成法律意见</footer>
+</div>
+</body>
+</html>
