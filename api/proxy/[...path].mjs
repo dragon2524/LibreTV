@@ -7,11 +7,13 @@ import fetch from 'node-fetch';
 import { webcrypto } from 'crypto'; // Node 18 下补齐 WebCrypto 供共享模块使用
 
 import {
+    checkProxyRateLimit,
     createProxyCore,
     getTargetUrlFromPath,
     isM3u8Bytes,
     isSafeProxyUrl,
 } from '../../shared/proxy-core.mjs';
+import { getClientIp } from '../../shared/rate-limit.mjs';
 
 // Node 端专有兜底：共享模块只依赖 WebCrypto
 if (!globalThis.crypto?.subtle) {
@@ -23,7 +25,8 @@ export default async function handler(req, res) {
     console.info('--- Vercel 代理请求开始 ---');
     console.info('时间:', new Date().toISOString());
     console.info('方法:', req.method);
-    console.info('URL:', req.url);
+    // 只记录路径：查询串里带有 token 签名，不能落日志
+    console.info('路径:', (req.url || '').split('?')[0]);
 
     // --- 提前设置 CORS 头 ---
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -47,6 +50,17 @@ export default async function handler(req, res) {
     };
 
     try {
+        // 限流先于鉴权，挡住明显的滥用流量（每实例内存计数）
+        const rateLimit = checkProxyRateLimit(getClientIp(req.headers), {
+            limit: parseInt(process.env.PROXY_RATE_LIMIT || '600', 10),
+            windowMs: parseInt(process.env.PROXY_RATE_WINDOW_MS || '60000', 10),
+        });
+        if (!rateLimit.allowed) {
+            res.setHeader('Retry-After', String(rateLimit.retryAfter));
+            res.status(429).json({ success: false, error: '请求过于频繁，请稍后再试' });
+            return;
+        }
+
         const core = createProxyCore({
             env: process.env,
             fetchImpl: fetch,

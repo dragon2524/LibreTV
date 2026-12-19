@@ -8,6 +8,7 @@ import crypto from 'crypto';
 import dotenv from 'dotenv';
 
 import { validateAuthQuery } from './shared/proxy-core.mjs';
+import { createRateLimiter, getClientIp } from './shared/rate-limit.mjs';
 
 dotenv.config();
 
@@ -33,6 +34,12 @@ const log = (...args) => {
     console.log('[DEBUG]', ...args);
   }
 };
+
+// 代理限流：同一来源每分钟最多 PROXY_RATE_LIMIT 次（默认 600）
+const proxyRateLimiter = createRateLimiter({
+  limit: parseInt(process.env.PROXY_RATE_LIMIT || '600', 10),
+  windowMs: parseInt(process.env.PROXY_RATE_WINDOW_MS || '60000', 10)
+});
 
 const app = express();
 
@@ -147,6 +154,18 @@ function validateProxyAuth(req) {
 
 app.get('/proxy/:encodedUrl', async (req, res) => {
   try {
+    // 限流放在鉴权之前，先挡住明显的滥用流量
+    const headerIp = getClientIp(req.headers);
+    const clientIp = headerIp !== 'unknown' ? headerIp : req.ip;
+    const rateLimit = proxyRateLimiter.check(clientIp);
+    if (!rateLimit.allowed) {
+      res.setHeader('Retry-After', String(rateLimit.retryAfter));
+      return res.status(429).json({
+        success: false,
+        error: '请求过于频繁，请稍后再试'
+      });
+    }
+
     // 验证鉴权
     if (!(await validateProxyAuth(req))) {
       return res.status(401).json({

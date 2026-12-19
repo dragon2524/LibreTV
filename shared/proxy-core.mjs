@@ -8,10 +8,29 @@
  *   本模块只负责鉴权、SSRF 校验、m3u8 解析与重写、缓存策略等公共逻辑。
  */
 
+import { createRateLimiter } from './rate-limit.mjs';
+
 export const DEFAULT_USER_AGENTS = [
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15',
 ];
+
+// 代理限流器按「配额-窗口」组合缓存，模块级复用才能跨请求累计计数
+const limiterCache = new Map();
+
+/**
+ * 平台入口的轻量限流（每实例内存计数）。
+ * @returns {{allowed: boolean, remaining: number, retryAfter: number}}
+ */
+export function checkProxyRateLimit(clientIp, { limit = 600, windowMs = 60_000 } = {}) {
+  const key = `${limit}:${windowMs}`;
+  let limiter = limiterCache.get(key);
+  if (!limiter) {
+    limiter = createRateLimiter({ limit, windowMs });
+    limiterCache.set(key, limiter);
+  }
+  return limiter.check(clientIp || 'unknown');
+}
 
 const M3U8_CONTENT_TYPES = [
   'application/vnd.apple.mpegurl',

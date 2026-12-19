@@ -7,11 +7,13 @@ import fetch from 'node-fetch';
 import { webcrypto } from 'crypto'; // Node 18 下补齐 WebCrypto 供共享模块使用
 
 import {
+    checkProxyRateLimit,
     createProxyCore,
     getTargetUrlFromPath,
     isM3u8Bytes,
     isSafeProxyUrl,
 } from '../../shared/proxy-core.mjs';
+import { getClientIp } from '../../shared/rate-limit.mjs';
 
 // Node 端专有兜底：共享模块只依赖 WebCrypto
 if (!globalThis.crypto?.subtle) {
@@ -44,6 +46,19 @@ export const handler = async (event) => {
 
     const queryParams = new URLSearchParams(event.queryStringParameters || {});
     const headers = event.headers || {};
+
+    // 限流先于鉴权（每实例内存计数）
+    const rateLimit = checkProxyRateLimit(getClientIp(headers), {
+        limit: parseInt(process.env.PROXY_RATE_LIMIT || '600', 10),
+        windowMs: parseInt(process.env.PROXY_RATE_WINDOW_MS || '60000', 10),
+    });
+    if (!rateLimit.allowed) {
+        return {
+            statusCode: 429,
+            headers: { ...corsHeaders, 'Retry-After': String(rateLimit.retryAfter) },
+            body: JSON.stringify({ success: false, error: '请求过于频繁，请稍后再试' }),
+        };
+    }
 
     const core = createProxyCore({
         env: process.env,

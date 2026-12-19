@@ -9,12 +9,14 @@
 //   LIBRETV_PROXY_KV（可选 KV 绑定）
 
 import {
+    checkProxyRateLimit,
     createProxyCore,
     getKvTtl,
     getTargetUrlFromPath,
     isM3u8Bytes,
     isSafeProxyUrl,
 } from '../../shared/proxy-core.mjs';
+import { getClientIp } from '../../shared/rate-limit.mjs';
 
 const CORS_HEADERS = {
     'Access-Control-Allow-Origin': '*',
@@ -26,10 +28,10 @@ function withCors(headers = {}) {
     return { ...CORS_HEADERS, ...headers };
 }
 
-function jsonResponse(status, payload) {
+function jsonResponse(status, payload, extraHeaders = {}) {
     return new Response(JSON.stringify(payload), {
         status,
-        headers: withCors({ 'Content-Type': 'application/json' }),
+        headers: withCors({ 'Content-Type': 'application/json', ...extraHeaders }),
     });
 }
 
@@ -46,6 +48,19 @@ export async function onRequest(context) {
 
     const parsedCacheTtl = parseInt(env.CACHE_TTL || '86400', 10);
     const cacheTtl = Number.isFinite(parsedCacheTtl) ? parsedCacheTtl : 86400;
+
+    // 限流先于鉴权（每实例内存计数）
+    const rateLimit = checkProxyRateLimit(getClientIp(request.headers), {
+        limit: parseInt(env.PROXY_RATE_LIMIT || '600', 10),
+        windowMs: parseInt(env.PROXY_RATE_WINDOW_MS || '60000', 10),
+    });
+    if (!rateLimit.allowed) {
+        return jsonResponse(
+            429,
+            { success: false, error: '请求过于频繁，请稍后再试' },
+            { 'Retry-After': String(rateLimit.retryAfter) }
+        );
+    }
 
     const core = createProxyCore({
         env,
