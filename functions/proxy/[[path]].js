@@ -1,728 +1,213 @@
-// functions/proxy/[[path]].js
+// functions/proxy/[[path]].js - Cloudflare Pages Function
+//
+// 公共逻辑（鉴权、SSRF 校验、m3u8 重写、缓存策略）已抽到 shared/proxy-core.mjs，
+// 本文件只保留 Cloudflare 平台相关的请求/响应与 KV 缓存处理。
+//
+// 环境变量（Pages 设置 -> 函数 -> 环境变量绑定）:
+//   CACHE_TTL / MAX_RECURSION / FETCH_TIMEOUT / DEBUG / USER_AGENTS_JSON
+//   PASSWORD（旧版鉴权）/ PROXY_TOKEN + PROXY_TOKEN_TTL（推荐）
+//   LIBRETV_PROXY_KV（可选 KV 绑定）
 
-// --- 配置 (现在从 Cloudflare 环境变量读取) ---
-// 在 Cloudflare Pages 设置 -> 函数 -> 环境变量绑定 中设置以下变量:
-// CACHE_TTL (例如 86400)
-// MAX_RECURSION (例如 5)
-// FILTER_DISCONTINUITY (不再需要，设为 false 或移除)
-// USER_AGENTS_JSON (例如 ["UA1", "UA2"]) - JSON 字符串数组
-// DEBUG (例如 false 或 true)
-// PASSWORD (例如 "your_password") - 鉴权密码
-// --- 配置结束 ---
+import {
+    createProxyCore,
+    getKvTtl,
+    getTargetUrlFromPath,
+    isM3u8Bytes,
+    isSafeProxyUrl,
+} from '../../shared/proxy-core.mjs';
 
-// --- 常量 (之前在 config.js 中，现在移到这里，因为它们与代理逻辑相关) ---
-const MEDIA_FILE_EXTENSIONS = [
-    '.mp4', '.webm', '.mkv', '.avi', '.mov', '.wmv', '.flv', '.f4v', '.m4v', '.3gp', '.3g2', '.ts', '.mts', '.m2ts',
-    '.mp3', '.wav', '.ogg', '.aac', '.m4a', '.flac', '.wma', '.alac', '.aiff', '.opus',
-    '.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.tiff', '.svg', '.avif', '.heic'
-];
-const MEDIA_CONTENT_TYPES = ['video/', 'audio/', 'image/'];
-// --- 常量结束 ---
+const CORS_HEADERS = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS',
+    'Access-Control-Allow-Headers': '*',
+};
 
+function withCors(headers = {}) {
+    return { ...CORS_HEADERS, ...headers };
+}
+
+function jsonResponse(status, payload) {
+    return new Response(JSON.stringify(payload), {
+        status,
+        headers: withCors({ 'Content-Type': 'application/json' }),
+    });
+}
 
 /**
- * 主要的 Pages Function 处理函数
- * 拦截发往 /proxy/* 的请求
+ * 主要的 Pages Function 处理函数：拦截发往 /proxy/* 的请求
  */
 export async function onRequest(context) {
-    const { request, env, next, waitUntil } = context; // next 和 waitUntil 可能需要
+    const { request, env, waitUntil } = context;
     const url = new URL(request.url);
 
-    // 重写 m3u8 内地址时需要携带鉴权参数（分片/密钥请求不会再经过前端补 auth）
-    let authQuery = '';
-
-    // --- 从环境变量读取配置 ---
-    const DEBUG_ENABLED = (env.DEBUG === 'true');
-    const CACHE_TTL = parseInt(env.CACHE_TTL || '86400'); // 默认 24 小时
-    const MAX_RECURSION = parseInt(env.MAX_RECURSION || '5'); // 默认 5 层
-    const FETCH_TIMEOUT = parseInt(env.FETCH_TIMEOUT || '15000'); // 单次上游请求超时
-    // 代理凭据：优先使用独立的 PROXY_TOKEN 做 HMAC 鉴权；未配置时回退到旧版 PASSWORD 哈希
-    const PROXY_TOKEN = env.PROXY_TOKEN || '';
-    const PROXY_TOKEN_TTL = parseInt(env.PROXY_TOKEN_TTL || '21600'); // 签名有效期，默认 6 小时
-    // 广告过滤已移至播放器处理，代理不再执行
-    let USER_AGENTS = [ // 提供一个基础的默认值
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-    ];
-    try {
-        // 尝试从环境变量解析 USER_AGENTS_JSON
-        const agentsJson = env.USER_AGENTS_JSON;
-        if (agentsJson) {
-            const parsedAgents = JSON.parse(agentsJson);
-            if (Array.isArray(parsedAgents) && parsedAgents.length > 0) {
-                USER_AGENTS = parsedAgents;
-            } else {
-                 logDebug("环境变量 USER_AGENTS_JSON 格式无效或为空，使用默认值");
-            }
-        }
-    } catch (e) {
-        logDebug(`解析环境变量 USER_AGENTS_JSON 失败: ${e.message}，使用默认值`);
-    }
-    // --- 配置读取结束 ---
-
-
-    // --- 辅助函数 ---
-
-    // 计算 HMAC-SHA256 十六进制签名（Workers 仅支持 WebCrypto）
-    async function hmacHex(secret, message) {
-        const encoder = new TextEncoder();
-        const key = await crypto.subtle.importKey(
-            'raw',
-            encoder.encode(secret),
-            { name: 'HMAC', hash: 'SHA-256' },
-            false,
-            ['sign']
-        );
-        const signature = await crypto.subtle.sign('HMAC', key, encoder.encode(message));
-        return Array.from(new Uint8Array(signature))
-            .map(b => b.toString(16).padStart(2, '0'))
-            .join('');
+    if (request.method === 'OPTIONS') {
+        return onOptions();
     }
 
-    // 定长比较
-    function safeCompare(a, b) {
-        if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
-        let diff = 0;
-        for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-        return diff === 0;
-    }
+    const parsedCacheTtl = parseInt(env.CACHE_TTL || '86400', 10);
+    const cacheTtl = Number.isFinite(parsedCacheTtl) ? parsedCacheTtl : 86400;
 
-    // 验证代理请求的鉴权
-    // - 配置了 PROXY_TOKEN：要求 token=HMAC(PROXY_TOKEN, `v1:${t}`)，且 t 在有效期内
-    // - 未配置：回退旧版 auth=sha256(PASSWORD)，保持向后兼容
-    async function validateAuth(request, env) {
-        const url = new URL(request.url);
-        const searchParams = url.searchParams;
+    const core = createProxyCore({
+        env,
+        log: (message) => {
+            if (env.DEBUG === 'true') console.log(`[Proxy Func] ${message}`);
+        },
+        requestHeaders: {
+            accept: request.headers.get('Accept'),
+            acceptLanguage: request.headers.get('Accept-Language'),
+            referer: request.headers.get('Referer'),
+        },
+        hooks: buildKvHooks(env, waitUntil, (content) => getKvTtl(content, cacheTtl)),
+    });
 
-        if (PROXY_TOKEN) {
-            const token = searchParams.get('token');
-            const timestamp = Number(searchParams.get('t'));
-            if (!token || !Number.isFinite(timestamp)) return false;
-            if (Math.abs(Date.now() - timestamp) > PROXY_TOKEN_TTL * 1000) {
-                console.warn('代理请求鉴权失败：签名时间戳过期');
-                return false;
-            }
-            const expected = await hmacHex(PROXY_TOKEN, `v1:${timestamp}`);
-            return safeCompare(token, expected);
-        }
-
-        const authHash = searchParams.get('auth');
-        const timestamp = searchParams.get('t');
-
-        // 获取服务器端密码
-        const serverPassword = env.PASSWORD;
-        if (!serverPassword) {
-            console.error('服务器未设置 PASSWORD/PROXY_TOKEN 环境变量，代理访问被拒绝');
-            return false;
-        }
-
-        // 使用 SHA-256 哈希算法（与其他平台保持一致）
-        // 在 Cloudflare Workers 中使用 crypto.subtle
-        try {
-            const encoder = new TextEncoder();
-            const data = encoder.encode(serverPassword);
-            const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-            const hashArray = Array.from(new Uint8Array(hashBuffer));
-            const serverPasswordHash = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-
-            if (!authHash || !safeCompare(authHash, serverPasswordHash)) {
-                console.warn('代理请求鉴权失败：密码哈希不匹配');
-                return false;
-            }
-        } catch (error) {
-            console.error('计算密码哈希失败:', error);
-            return false;
-        }
-
-        // 验证时间戳（10分钟有效期）
-        if (timestamp) {
-            const now = Date.now();
-            const maxAge = 10 * 60 * 1000; // 10分钟
-            if (now - parseInt(timestamp) > maxAge) {
-                console.warn('代理请求鉴权失败：时间戳过期');
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    // 验证鉴权（主函数调用；此前的重复校验与未 await 的校验已合并到这里）
-    if (!(await validateAuth(request, env))) {
-        return createResponse(JSON.stringify({
+    // --- 验证鉴权 ---
+    if (!(await core.authorize(url.searchParams))) {
+        return jsonResponse(401, {
             success: false,
-            error: '代理访问未授权：请检查密码配置或鉴权参数'
-        }), 401, { 'Content-Type': 'application/json' });
-    }
-
-    // 记录本次请求的鉴权参数，供重写 m3u8 内地址时复用
-    if (PROXY_TOKEN) {
-        const t = Date.now();
-        const signature = await hmacHex(PROXY_TOKEN, `v1:${t}`);
-        authQuery = `?token=${encodeURIComponent(signature)}&t=${t}`;
-    } else {
-        const rawAuth = url.searchParams.get('auth');
-        authQuery = rawAuth ? `?auth=${encodeURIComponent(rawAuth)}` : '';
-    }
-
-    // 输出调试日志 (需要设置 DEBUG: true 环境变量)
-    function logDebug(message) {
-        if (DEBUG_ENABLED) {
-            console.log(`[Proxy Func] ${message}`);
-        }
-    }
-
-    // 从请求路径中提取目标 URL
-    function getTargetUrlFromPath(pathname) {
-        // 路径格式: /proxy/经过编码的URL
-        // 例如: /proxy/https%3A%2F%2Fexample.com%2Fplaylist.m3u8
-        const encodedUrl = pathname.replace(/^\/proxy\//, '');
-        if (!encodedUrl) return null;
-        try {
-            // 解码
-            let decodedUrl = decodeURIComponent(encodedUrl);
-
-             // 简单检查解码后是否是有效的 http/https URL
-             if (!decodedUrl.match(/^https?:\/\//i)) {
-                 // 也许原始路径就没有编码？如果看起来像URL就直接用
-                 if (encodedUrl.match(/^https?:\/\//i)) {
-                     decodedUrl = encodedUrl;
-                     logDebug(`Warning: Path was not encoded but looks like URL: ${decodedUrl}`);
-                 } else {
-                    logDebug(`无效的目标URL格式 (解码后): ${decodedUrl}`);
-                    return null;
-                 }
-             }
-             return decodedUrl;
-
-        } catch (e) {
-            logDebug(`解码目标URL时出错: ${encodedUrl} - ${e.message}`);
-            return null;
-        }
-    }
-
-    // 创建标准化的响应
-    function createResponse(body, status = 200, headers = {}) {
-        const responseHeaders = new Headers(headers);
-        // 关键：添加 CORS 跨域头，允许前端 JS 访问代理后的响应
-        responseHeaders.set("Access-Control-Allow-Origin", "*"); // 允许任何来源访问
-        responseHeaders.set("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS"); // 允许的方法
-        responseHeaders.set("Access-Control-Allow-Headers", "*"); // 允许所有请求头
-
-        // 处理 CORS 预检请求 (OPTIONS) - 放在这里确保所有响应都处理
-         if (request.method === "OPTIONS") {
-             // 使用下面的 onOptions 函数可以更规范，但在这里处理也可以
-             return new Response(null, {
-                 status: 204, // No Content
-                 headers: responseHeaders // 包含上面设置的 CORS 头
-             });
-         }
-
-        return new Response(body, { status, headers: responseHeaders });
-    }
-
-    // 创建 M3U8 类型的响应
-    function createM3u8Response(content) {
-        return createResponse(content, 200, {
-            "Content-Type": "application/vnd.apple.mpegurl", // M3U8 的标准 MIME 类型
-            "Cache-Control": getPlaylistCacheControl(content) // 按列表类型决定缓存时长
+            error: '代理访问未授权：请检查密码配置或鉴权参数',
         });
     }
-
-    // 获取随机 User-Agent
-    function getRandomUserAgent() {
-        return USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
-    }
-
-    // 获取 URL 的基础路径 (用于解析相对路径)
-    function getBaseUrl(urlStr) {
-        try {
-            const parsedUrl = new URL(urlStr);
-            // 如果路径是根目录，或者没有斜杠，直接返回 origin + /
-            if (!parsedUrl.pathname || parsedUrl.pathname === '/') {
-                return `${parsedUrl.origin}/`;
-            }
-            const pathParts = parsedUrl.pathname.split('/');
-            pathParts.pop(); // 移除文件名或最后一个路径段
-            return `${parsedUrl.origin}${pathParts.join('/')}/`;
-        } catch (e) {
-            logDebug(`获取 BaseUrl 时出错: ${urlStr} - ${e.message}`);
-            // 备用方法：找到最后一个斜杠
-            const lastSlashIndex = urlStr.lastIndexOf('/');
-            // 确保不是协议部分的斜杠 (http://)
-            return lastSlashIndex > urlStr.indexOf('://') + 2 ? urlStr.substring(0, lastSlashIndex + 1) : urlStr + '/';
-        }
-    }
-
-
-    // 将相对 URL 转换为绝对 URL
-    function resolveUrl(baseUrl, relativeUrl) {
-        // 如果已经是绝对 URL，直接返回
-        if (relativeUrl.match(/^https?:\/\//i)) {
-            return relativeUrl;
-        }
-        try {
-            // 使用 URL 对象来处理相对路径
-            return new URL(relativeUrl, baseUrl).toString();
-        } catch (e) {
-            logDebug(`解析 URL 失败: baseUrl=${baseUrl}, relativeUrl=${relativeUrl}, error=${e.message}`);
-            // 简单的备用方法
-            if (relativeUrl.startsWith('/')) {
-                // 处理根路径相对 URL
-                const urlObj = new URL(baseUrl);
-                return `${urlObj.origin}${relativeUrl}`;
-            }
-            // 处理同级目录相对 URL
-            return `${baseUrl.replace(/\/[^/]*$/, '/')}${relativeUrl}`; // 确保baseUrl以 / 结尾
-        }
-    }
-
-    // 将目标 URL 重写为内部代理路径 (/proxy/...)
-    function rewriteUrlToProxy(targetUrl) {
-        // 确保目标URL被正确编码，以便作为路径的一部分
-        // 带上当前请求的 auth，保证分片/密钥等二次请求不会被 401 拦截
-        return `/proxy/${encodeURIComponent(targetUrl)}${authQuery}`;
-    }
-
-    // 判断目标主机是否为内网 / 云元数据地址（字面量校验）
-    function isBlockedHostname(hostname) {
-        const host = (hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
-        if (!host) return true;
-        if (host === 'localhost' || host.endsWith('.localhost') || host === 'metadata.google.internal') return true;
-        if (host.includes(':')) return true; // IPv6 字面量一律拒绝
-
-        const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-        if (!ipv4) return false;
-
-        const a = Number(ipv4[1]);
-        const b = Number(ipv4[2]);
-        if (a === 0 || a === 10 || a === 127) return true;
-        if (a === 169 && b === 254) return true;
-        if (a === 172 && b >= 16 && b <= 31) return true;
-        if (a === 192 && b === 168) return true;
-        if (a === 100 && b >= 64 && b <= 127) return true;
-        if (a >= 224) return true;
-        return false;
-    }
-
-    function isSafeProxyUrl(urlStr) {
-        try {
-            const parsed = new URL(urlStr);
-            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-            return !isBlockedHostname(parsed.hostname);
-        } catch {
-            return false;
-        }
-    }
-
-    // m3u8 缓存策略：已结束的列表可长缓存，主列表中等，直播/未结束的媒体列表需短缓存
-    function getPlaylistCacheControl(content) {
-        if (content && content.includes('#EXT-X-ENDLIST')) {
-            return `public, max-age=${CACHE_TTL}`;
-        }
-        if (content && (content.includes('#EXT-X-STREAM-INF') || content.includes('#EXT-X-MEDIA:'))) {
-            return 'public, max-age=300';
-        }
-        return 'public, max-age=30';
-    }
-
-    // KV 需要按内容类型设置 TTL（Cloudflare KV 的最小 TTL 为 60 秒）
-    function getKvTtl(content) {
-        if (content && content.includes('#EXT-X-ENDLIST')) return CACHE_TTL;
-        if (content && (content.includes('#EXT-X-STREAM-INF') || content.includes('#EXT-X-MEDIA:'))) {
-            return Math.max(60, Math.min(CACHE_TTL, 300));
-        }
-        return Math.max(60, Math.min(CACHE_TTL, 60));
-    }
-
-    // 获取远程内容及其类型
-    async function fetchContentWithType(targetUrl, rangeHeader) {
-        const headers = new Headers({
-            'User-Agent': getRandomUserAgent(),
-            'Accept': '*/*',
-            // 尝试传递一些原始请求的头信息
-            'Accept-Language': request.headers.get('Accept-Language') || 'zh-CN,zh;q=0.9,en;q=0.8',
-            // 尝试设置 Referer 为目标网站的域名，或者传递原始 Referer
-            'Referer': request.headers.get('Referer') || new URL(targetUrl).origin
-        });
-        // 透传 Range，支持播放器拖拽与分段请求
-        if (rangeHeader) headers.set('Range', rangeHeader);
-
-        // 上游超时需覆盖响应体读取
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT);
-
-        try {
-            // 直接请求目标 URL
-            logDebug(`开始直接请求: ${targetUrl}`);
-            // Cloudflare Functions 的 fetch 默认支持重定向
-            const response = await fetch(targetUrl, { headers, redirect: 'follow', signal: controller.signal });
-            const status = response.status;
-
-            // 206 Partial Content 也是成功响应
-            if (!response.ok && status !== 206) {
-                 const errorBody = await response.text().catch(() => '');
-                 logDebug(`请求失败: ${status} ${response.statusText} - ${targetUrl}`);
-                 throw new Error(`HTTP error ${status}: ${response.statusText}. URL: ${targetUrl}. Body: ${errorBody.substring(0, 150)}`);
-            }
-
-            // 二进制安全读取，避免 ts/图片等被 UTF-8 解码破坏
-            const bytes = await response.arrayBuffer();
-            const contentType = response.headers.get('Content-Type') || '';
-            logDebug(`请求成功: ${targetUrl}, Content-Type: ${contentType}, 字节数: ${bytes.byteLength}`);
-            return { bytes, contentType, status, responseHeaders: response.headers }; // 同时返回原始响应头
-
-        } catch (error) {
-             logDebug(`请求彻底失败: ${targetUrl}: ${error.message}`);
-            // 抛出更详细的错误
-            throw new Error(`请求目标URL失败 ${targetUrl}: ${error.message}`);
-        } finally {
-            clearTimeout(timeoutId);
-        }
-    }
-
-    // 从原始字节判断是否为 m3u8（只看前 1KB）
-    function isM3u8Buffer(bytes, contentType) {
-        if (contentType && (contentType.includes('application/vnd.apple.mpegurl') || contentType.includes('application/x-mpegurl') || contentType.includes('audio/mpegurl'))) {
-            return true;
-        }
-        if (!bytes || bytes.byteLength === 0) return false;
-        try {
-            const head = new TextDecoder('utf-8').decode(bytes.slice(0, 1024));
-            return head.trimStart().startsWith('#EXTM3U');
-        } catch {
-            return false;
-        }
-    }
-
-    // 判断是否是 M3U8 内容
-    function isM3u8Content(content, contentType) {
-        // 检查 Content-Type
-        if (contentType && (contentType.includes('application/vnd.apple.mpegurl') || contentType.includes('application/x-mpegurl') || contentType.includes('audio/mpegurl'))) {
-            return true;
-        }
-        // 检查内容本身是否以 #EXTM3U 开头
-        return content && typeof content === 'string' && content.trim().startsWith('#EXTM3U');
-    }
-
-    // 判断是否是媒体文件 (根据扩展名和 Content-Type) - 这部分在此代理中似乎未使用，但保留
-    function isMediaFile(url, contentType) {
-        if (contentType) {
-            for (const mediaType of MEDIA_CONTENT_TYPES) {
-                if (contentType.toLowerCase().startsWith(mediaType)) {
-                    return true;
-                }
-            }
-        }
-        const urlLower = url.toLowerCase();
-        for (const ext of MEDIA_FILE_EXTENSIONS) {
-            if (urlLower.endsWith(ext) || urlLower.includes(`${ext}?`)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    // 处理 M3U8 中的 #EXT-X-KEY 行 (加密密钥)
-    function processKeyLine(line, baseUrl) {
-        return line.replace(/URI="([^"]+)"/, (match, uri) => {
-            const absoluteUri = resolveUrl(baseUrl, uri);
-            logDebug(`处理 KEY URI: 原始='${uri}', 绝对='${absoluteUri}'`);
-            return `URI="${rewriteUrlToProxy(absoluteUri)}"`; // 重写为代理路径
-        });
-    }
-
-    // 处理 M3U8 中的 #EXT-X-MAP 行 (初始化片段)
-    function processMapLine(line, baseUrl) {
-         return line.replace(/URI="([^"]+)"/, (match, uri) => {
-             const absoluteUri = resolveUrl(baseUrl, uri);
-             logDebug(`处理 MAP URI: 原始='${uri}', 绝对='${absoluteUri}'`);
-             return `URI="${rewriteUrlToProxy(absoluteUri)}"`; // 重写为代理路径
-         });
-     }
-
-    // 处理媒体 M3U8 播放列表 (包含视频/音频片段)
-    function processMediaPlaylist(url, content) {
-        const baseUrl = getBaseUrl(url);
-        const lines = content.split('\n');
-        const output = [];
-
-        for (let i = 0; i < lines.length; i++) {
-            const line = lines[i].trim();
-            // 保留最后的空行
-            if (!line && i === lines.length - 1) {
-                output.push(line);
-                continue;
-            }
-            if (!line) continue; // 跳过中间的空行
-
-            if (line.startsWith('#EXT-X-KEY')) {
-                output.push(processKeyLine(line, baseUrl));
-                continue;
-            }
-            if (line.startsWith('#EXT-X-MAP')) {
-                output.push(processMapLine(line, baseUrl));
-                 continue;
-            }
-             if (line.startsWith('#EXTINF')) {
-                 output.push(line);
-                 continue;
-             }
-             if (!line.startsWith('#')) {
-                 const absoluteUrl = resolveUrl(baseUrl, line);
-                 logDebug(`重写媒体片段: 原始='${line}', 绝对='${absoluteUrl}'`);
-                 output.push(rewriteUrlToProxy(absoluteUrl));
-                 continue;
-             }
-             // 其他 M3U8 标签直接添加
-             output.push(line);
-        }
-        return output.join('\n');
-    }
-
-    // 递归处理 M3U8 内容
-     async function processM3u8Content(targetUrl, content, recursionDepth = 0, env) {
-         if (content.includes('#EXT-X-STREAM-INF') || content.includes('#EXT-X-MEDIA:')) {
-             logDebug(`检测到主播放列表: ${targetUrl}`);
-             return await processMasterPlaylist(targetUrl, content, recursionDepth, env);
-         }
-         logDebug(`检测到媒体播放列表: ${targetUrl}`);
-         return processMediaPlaylist(targetUrl, content);
-     }
-
-    // 处理主 M3U8 播放列表
-    async function processMasterPlaylist(url, content, recursionDepth, env) {
-        if (recursionDepth > MAX_RECURSION) {
-            throw new Error(`处理主列表时递归层数过多 (${MAX_RECURSION}): ${url}`);
-        }
-
-        const baseUrl = getBaseUrl(url);
-        const lines = content.split('\n');
-        let highestBandwidth = -1;
-        let bestVariantUrl = '';
-
-        for (let i = 0; i < lines.length; i++) {
-            if (lines[i].startsWith('#EXT-X-STREAM-INF')) {
-                const bandwidthMatch = lines[i].match(/BANDWIDTH=(\d+)/);
-                const currentBandwidth = bandwidthMatch ? parseInt(bandwidthMatch[1], 10) : 0;
-
-                 let variantUriLine = '';
-                 for (let j = i + 1; j < lines.length; j++) {
-                     const line = lines[j].trim();
-                     if (line && !line.startsWith('#')) {
-                         variantUriLine = line;
-                         i = j;
-                         break;
-                     }
-                 }
-
-                 if (variantUriLine && currentBandwidth >= highestBandwidth) {
-                     highestBandwidth = currentBandwidth;
-                     bestVariantUrl = resolveUrl(baseUrl, variantUriLine);
-                 }
-            }
-        }
-
-         if (!bestVariantUrl) {
-             logDebug(`主列表中未找到 BANDWIDTH 或 STREAM-INF，尝试查找第一个子列表引用: ${url}`);
-             for (let i = 0; i < lines.length; i++) {
-                 const line = lines[i].trim();
-                 if (line && !line.startsWith('#') && (line.endsWith('.m3u8') || line.includes('.m3u8?'))) { // 修复：检查是否包含 .m3u8?
-                    bestVariantUrl = resolveUrl(baseUrl, line);
-                     logDebug(`备选方案：找到第一个子列表引用: ${bestVariantUrl}`);
-                     break;
-                 }
-             }
-         }
-
-        if (!bestVariantUrl) {
-            logDebug(`在主列表 ${url} 中未找到任何有效的子播放列表 URL。可能格式有问题或仅包含音频/字幕。将尝试按媒体列表处理原始内容。`);
-            return processMediaPlaylist(url, content);
-        }
-
-        // --- 获取并处理选中的子 M3U8 ---
-
-        const cacheKey = `m3u8_processed:${bestVariantUrl}`; // 使用处理后的缓存键
-
-        let kvNamespace = null;
-        try {
-            kvNamespace = env.LIBRETV_PROXY_KV; // 从环境获取 KV 命名空间 (变量名在 Cloudflare 设置)
-            if (!kvNamespace) throw new Error("KV 命名空间未绑定");
-        } catch (e) {
-            logDebug(`KV 命名空间 'LIBRETV_PROXY_KV' 访问出错或未绑定: ${e.message}`);
-            kvNamespace = null; // 确保设为 null
-        }
-
-        if (kvNamespace) {
-            try {
-                const cachedContent = await kvNamespace.get(cacheKey);
-                if (cachedContent) {
-                    logDebug(`[缓存命中] 主列表的子列表: ${bestVariantUrl}`);
-                    return cachedContent;
-                } else {
-                    logDebug(`[缓存未命中] 主列表的子列表: ${bestVariantUrl}`);
-                }
-            } catch (kvError) {
-                logDebug(`从 KV 读取缓存失败 (${cacheKey}): ${kvError.message}`);
-                // 出错则继续执行，不影响功能
-            }
-        }
-
-        logDebug(`选择的子列表 (带宽: ${highestBandwidth}): ${bestVariantUrl}`);
-        const { bytes: variantBytes, contentType: variantContentType } = await fetchContentWithType(bestVariantUrl);
-        const variantContent = new TextDecoder('utf-8').decode(variantBytes);
-
-        if (!isM3u8Content(variantContent, variantContentType)) {
-            logDebug(`获取到的子列表 ${bestVariantUrl} 不是 M3U8 内容 (类型: ${variantContentType})。可能直接是媒体文件，返回原始内容。`);
-             // 如果不是M3U8，但看起来像媒体内容，直接返回代理后的内容
-             // 注意：这里可能需要决定是否直接代理这个非 M3U8 的 URL
-             // 为了简化，我们假设如果不是 M3U8，则流程中断或按原样处理
-             // 或者，尝试将其作为媒体列表处理？（当前行为）
-             // return createResponse(variantContent, 200, { 'Content-Type': variantContentType || 'application/octet-stream' });
-             // 尝试按媒体列表处理，以防万一
-             return processMediaPlaylist(bestVariantUrl, variantContent);
-
-        }
-
-        const processedVariant = await processM3u8Content(bestVariantUrl, variantContent, recursionDepth + 1, env);
-
-        if (kvNamespace) {
-             try {
-                 // 使用 waitUntil 异步写入缓存，不阻塞响应返回
-                 // 注意 KV 的写入限制 (免费版每天 1000 次)
-                 waitUntil(kvNamespace.put(cacheKey, processedVariant, { expirationTtl: getKvTtl(processedVariant) }));
-                 logDebug(`已将处理后的子列表写入缓存: ${bestVariantUrl}`);
-             } catch (kvError) {
-                 logDebug(`向 KV 写入缓存失败 (${cacheKey}): ${kvError.message}`);
-                 // 写入失败不影响返回结果
-             }
-        }
-
-        return processedVariant;
-    }
-
-    // --- 主要请求处理逻辑 ---
 
     try {
-        const targetUrl = getTargetUrlFromPath(url.pathname);
+        const targetUrl = getTargetUrlFromPath(url.pathname.replace(/^\/proxy\//, ''));
 
         if (!targetUrl) {
-            logDebug(`无效的代理请求路径: ${url.pathname}`);
-            return createResponse("无效的代理请求。路径应为 /proxy/<经过编码的URL>", 400);
+            return new Response('无效的代理请求。路径应为 /proxy/<经过编码的URL>', {
+                status: 400,
+                headers: withCors({ 'Content-Type': 'text/plain;charset=utf-8' }),
+            });
         }
 
         // 阻止代理访问内网 / 云元数据地址（SSRF）
         if (!isSafeProxyUrl(targetUrl)) {
-            return createResponse("目标地址不允许代理", 400);
+            return new Response('目标地址不允许代理', {
+                status: 400,
+                headers: withCors({ 'Content-Type': 'text/plain;charset=utf-8' }),
+            });
         }
 
-        logDebug(`收到代理请求: ${targetUrl}`);
-
-        // 透传 Range，支持播放器拖拽
         const rangeHeader = request.headers.get('Range');
+        const kv = getKvNamespace(env);
 
-        // --- 缓存检查 (KV) ---
-        const cacheKey = `proxy_raw:${targetUrl}`; // 使用原始内容的缓存键
-        let kvNamespace = null;
-        try {
-            kvNamespace = env.LIBRETV_PROXY_KV;
-            if (!kvNamespace) throw new Error("KV 命名空间未绑定");
-        } catch (e) {
-            logDebug(`KV 命名空间 'LIBRETV_PROXY_KV' 访问出错或未绑定: ${e.message}`);
-            kvNamespace = null;
-        }
-
-        if (kvNamespace && !rangeHeader) {
-            try {
-                const cachedDataJson = await kvNamespace.get(cacheKey); // 直接获取字符串
-                if (cachedDataJson) {
-                    logDebug(`[缓存命中] 原始内容: ${targetUrl}`);
-                    const cachedData = JSON.parse(cachedDataJson); // 解析 JSON
-                    const content = cachedData.body;
-                    let headers = {};
-                    try { headers = JSON.parse(cachedData.headers); } catch(e){} // 解析头部
-                    const contentType = headers['content-type'] || headers['Content-Type'] || '';
-
-                    if (isM3u8Content(content, contentType)) {
-                        logDebug(`缓存内容是 M3U8，重新处理: ${targetUrl}`);
-                        const processedM3u8 = await processM3u8Content(targetUrl, content, 0, env);
-                        return createM3u8Response(processedM3u8);
-                    } else {
-                        logDebug(`从缓存返回非 M3U8 内容: ${targetUrl}`);
-                        return createResponse(content, 200, new Headers(headers));
-                    }
-                } else {
-                     logDebug(`[缓存未命中] 原始内容: ${targetUrl}`);
-                 }
-            } catch (kvError) {
-                 logDebug(`从 KV 读取或解析缓存失败 (${cacheKey}): ${kvError.message}`);
-                 // 出错则继续执行，不影响功能
+        // --- 缓存检查 (KV)：只缓存无 Range 的 m3u8 原始文本 ---
+        if (kv && !rangeHeader) {
+            const cachedContent = await kv.get(`proxy_raw:${targetUrl}`).catch(() => null);
+            if (cachedContent) {
+                const processedM3u8 = await core.processM3u8Content(targetUrl, cachedContent);
+                return new Response(processedM3u8, {
+                    status: 200,
+                    headers: withCors({
+                        'Content-Type': 'application/vnd.apple.mpegurl',
+                        'Cache-Control': core.getPlaylistCacheControl(processedM3u8),
+                    }),
+                });
             }
         }
 
         // --- 实际请求（二进制安全读取，支持 Range） ---
-        const { bytes, contentType, status, responseHeaders } = await fetchContentWithType(targetUrl, rangeHeader);
-        const isM3u8 = status === 200 && isM3u8Buffer(bytes, contentType);
+        const { bytes, contentType, status, headers: responseHeaders } = await core.fetchContent(
+            targetUrl,
+            { range: rangeHeader }
+        );
+        const isM3u8 = status === 200 && isM3u8Bytes(bytes, contentType);
+        const content = isM3u8 ? new TextDecoder('utf-8').decode(bytes) : '';
 
-        // --- 写入缓存 (KV)：只缓存无 Range 的 m3u8 文本，二进制不进 KV ---
-        if (kvNamespace && isM3u8 && !rangeHeader) {
-             try {
-                 const headersToCache = {};
-                 responseHeaders.forEach((value, key) => { headersToCache[key.toLowerCase()] = value; });
-                 const content = new TextDecoder('utf-8').decode(bytes);
-                 const cacheValue = { body: content, headers: JSON.stringify(headersToCache) };
-                 // 注意 KV 写入限制；m3u8 需按列表类型设置更短的 TTL
-                 waitUntil(kvNamespace.put(cacheKey, JSON.stringify(cacheValue), { expirationTtl: getKvTtl(content) }));
-                 logDebug(`已将原始内容写入缓存: ${targetUrl}`);
+        // --- 写入缓存 (KV)：只缓存 m3u8 文本，二进制不进 KV ---
+        if (kv && isM3u8 && !rangeHeader) {
+            try {
+                waitUntil(
+                    kv.put(`proxy_raw:${targetUrl}`, content, {
+                        expirationTtl: getKvTtl(content, cacheTtl),
+                    })
+                );
             } catch (kvError) {
-                 logDebug(`向 KV 写入缓存失败 (${cacheKey}): ${kvError.message}`);
-                 // 写入失败不影响返回结果
+                console.warn(`向 KV 写入缓存失败: ${kvError.message}`);
             }
         }
 
-        // --- 处理响应 ---
         if (isM3u8) {
-            logDebug(`内容是 M3U8，开始处理: ${targetUrl}`);
-            const content = new TextDecoder('utf-8').decode(bytes);
-            const processedM3u8 = await processM3u8Content(targetUrl, content, 0, env);
-            return createM3u8Response(processedM3u8);
-        } else {
-            logDebug(`内容不是 M3U8 (类型: ${contentType}, 状态: ${status})，按字节透传: ${targetUrl}`);
-            const finalHeaders = new Headers();
-            responseHeaders.forEach((value, key) => {
-                const lowerKey = key.toLowerCase();
-                if (!lowerKey.startsWith('access-control-') &&
-                    lowerKey !== 'content-encoding' &&
-                    lowerKey !== 'content-length') {
-                    finalHeaders.set(key, value);
-                }
+            const processedM3u8 = await core.processM3u8Content(targetUrl, content);
+            return new Response(processedM3u8, {
+                status: 200,
+                headers: withCors({
+                    'Content-Type': 'application/vnd.apple.mpegurl',
+                    'Cache-Control': core.getPlaylistCacheControl(processedM3u8),
+                }),
             });
-            finalHeaders.set('Content-Type', contentType || 'application/octet-stream');
-            finalHeaders.set('Content-Length', String(bytes.byteLength));
-            finalHeaders.set('Accept-Ranges', 'bytes');
-            finalHeaders.set('Cache-Control', `public, max-age=${CACHE_TTL}`);
-            // 添加 CORS 头，确保非 M3U8 内容也能跨域访问（例如图片、字幕文件等）
-            finalHeaders.set("Access-Control-Allow-Origin", "*");
-            finalHeaders.set("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS");
-            finalHeaders.set("Access-Control-Allow-Headers", "*");
-            return new Response(bytes, { status: status || 200, headers: finalHeaders });
         }
 
+        // --- 非 M3U8：按字节透传（含 206 Partial Content） ---
+        const finalHeaders = new Headers(withCors());
+        responseHeaders.forEach((value, key) => {
+            const lowerKey = key.toLowerCase();
+            if (
+                !lowerKey.startsWith('access-control-') &&
+                lowerKey !== 'content-encoding' &&
+                lowerKey !== 'content-length'
+            ) {
+                finalHeaders.set(key, value);
+            }
+        });
+        finalHeaders.set('Content-Type', contentType || 'application/octet-stream');
+        finalHeaders.set('Content-Length', String(bytes.byteLength));
+        finalHeaders.set('Accept-Ranges', 'bytes');
+        finalHeaders.set('Cache-Control', `public, max-age=${core.config.cacheTtl}`);
+
+        return new Response(bytes, { status: status || 200, headers: finalHeaders });
     } catch (error) {
-        logDebug(`处理代理请求时发生严重错误: ${error.message} \n ${error.stack}`);
-        return createResponse(`代理处理错误: ${error.message}`, 500);
+        console.error(`代理处理错误: ${error.message}`);
+        return new Response(`代理处理错误: ${error.message}`, {
+            status: 500,
+            headers: withCors({ 'Content-Type': 'text/plain;charset=utf-8' }),
+        });
     }
 }
 
-// 处理 OPTIONS 预检请求的函数
-export async function onOptions(context) {
-    // 直接返回允许跨域的头信息
+function getKvNamespace(env) {
+    try {
+        return env?.LIBRETV_PROXY_KV || null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * KV 扩展点：主列表子列表的读写缓存（与旧实现行为一致）。
+ */
+function buildKvHooks(env, waitUntil, getTtl) {
+    const kv = getKvNamespace(env);
+    if (!kv) return {};
+
+    return {
+        getCachedVariant: async (variantUrl) => {
+            try {
+                return await kv.get(`m3u8_processed:${variantUrl}`);
+            } catch {
+                return null;
+            }
+        },
+        setCachedVariant: (variantUrl, processed) => {
+            try {
+                // 异步写入，不阻塞响应返回
+                waitUntil(
+                    kv.put(`m3u8_processed:${variantUrl}`, processed, {
+                        expirationTtl: getTtl(processed),
+                    })
+                );
+            } catch (kvError) {
+                console.warn(`向 KV 写入子列表缓存失败: ${kvError.message}`);
+            }
+        },
+    };
+}
+
+// 处理 OPTIONS 预检请求
+export async function onOptions() {
     return new Response(null, {
-        status: 204, // No Content
+        status: 204,
         headers: {
-            "Access-Control-Allow-Origin": "*",
-            "Access-Control-Allow-Methods": "GET, HEAD, POST, OPTIONS",
-            "Access-Control-Allow-Headers": "*", // 允许所有请求头
-            "Access-Control-Max-Age": "86400", // 预检请求结果缓存一天
+            ...CORS_HEADERS,
+            'Access-Control-Max-Age': '86400',
         },
     });
 }

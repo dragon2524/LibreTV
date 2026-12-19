@@ -7,6 +7,8 @@ import fs from 'fs';
 import crypto from 'crypto';
 import dotenv from 'dotenv';
 
+import { validateAuthQuery } from './shared/proxy-core.mjs';
+
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
@@ -53,15 +55,6 @@ function sha256Hash(input) {
     hash.update(input);
     resolve(hash.digest('hex'));
   });
-}
-
-// 定长比较，避免逐字符比较带来的时序侧信道
-function safeEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 async function renderPage(filePath, password) {
@@ -132,75 +125,39 @@ function isValidUrl(urlString) {
   }
 }
 
-// 验证代理请求的鉴权
+// 验证代理请求的鉴权（与三套平台入口共用 shared/proxy-core.mjs 的规则）
 // - 配置了 PROXY_TOKEN：要求 token=HMAC(PROXY_TOKEN, `v1:${t}`)，且 t 在有效期内
 // - 未配置：回退旧版 auth=sha256(PASSWORD)，保持向后兼容
 function validateProxyAuth(req) {
-  if (config.proxyToken) {
-    const token = req.query.token;
-    const timestamp = Number(req.query.t);
-    if (!token || !Number.isFinite(timestamp)) {
-      console.warn('代理请求鉴权失败：缺少 token 或时间戳');
-      return false;
-    }
-    if (Math.abs(Date.now() - timestamp) > config.proxyTokenTtl * 1000) {
-      console.warn('代理请求鉴权失败：签名时间戳过期');
-      return false;
-    }
-    const expected = crypto
-      .createHmac('sha256', config.proxyToken)
-      .update(`v1:${timestamp}`)
-      .digest('hex');
-    if (!safeEqual(String(token), expected)) {
-      console.warn('代理请求鉴权失败：签名不匹配');
-      return false;
-    }
-    return true;
-  }
+  // req.query 是普通对象，包装成 URLSearchParams 兼容接口
+  const params = {
+    get(name) {
+      const value = req.query[name];
+      if (Array.isArray(value)) return value.length > 0 ? String(value[0]) : null;
+      return value === undefined || value === null ? null : String(value);
+    },
+  };
 
-  const authHash = req.query.auth;
-  const timestamp = req.query.t;
-  
-  // 获取服务器端密码哈希
-  const serverPassword = config.password;
-  if (!serverPassword) {
-    console.error('服务器未设置 PASSWORD/PROXY_TOKEN 环境变量，代理访问被拒绝');
-    return false;
-  }
-  
-  // 使用 crypto 模块计算 SHA-256 哈希
-  const serverPasswordHash = crypto.createHash('sha256').update(serverPassword).digest('hex');
-  
-  if (!authHash || !safeEqual(String(authHash), serverPasswordHash)) {
-    console.warn('代理请求鉴权失败：密码哈希不匹配');
-    return false;
-  }
-  
-  // 验证时间戳（10分钟有效期）
-  if (timestamp) {
-    const now = Date.now();
-    const maxAge = 10 * 60 * 1000; // 10分钟
-    if (now - parseInt(timestamp) > maxAge) {
-      console.warn('代理请求鉴权失败：时间戳过期');
-      return false;
-    }
-  }
-  
-  return true;
+  return validateAuthQuery(params, {
+    proxyToken: config.proxyToken,
+    proxyTokenTtl: config.proxyTokenTtl,
+    password: config.password,
+  });
 }
 
 app.get('/proxy/:encodedUrl', async (req, res) => {
   try {
     // 验证鉴权
-    if (!validateProxyAuth(req)) {
+    if (!(await validateProxyAuth(req))) {
       return res.status(401).json({
         success: false,
         error: '代理访问未授权：请检查密码配置或鉴权参数'
       });
     }
 
-    const encodedUrl = req.params.encodedUrl;
-    const targetUrl = decodeURIComponent(encodedUrl);
+    // Express 已对路由参数解码一次，这里不再二次解码，
+    // 否则目标 URL 里自带的 %3A / %2F 等转义会被破坏
+    const targetUrl = req.params.encodedUrl;
 
     // 安全验证
     if (!isValidUrl(targetUrl)) {
