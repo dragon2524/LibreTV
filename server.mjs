@@ -15,6 +15,9 @@ const __dirname = path.dirname(__filename);
 const config = {
   port: process.env.PORT || 8080,
   password: process.env.PASSWORD || '',
+  // 独立代理凭据：配置后代理只接受 HMAC 签名，不再接受密码哈希
+  proxyToken: process.env.PROXY_TOKEN || '',
+  proxyTokenTtl: parseInt(process.env.PROXY_TOKEN_TTL || '21600'),
   corsOrigin: process.env.CORS_ORIGIN || '*',
   timeout: parseInt(process.env.REQUEST_TIMEOUT || '5000'),
   maxRetries: parseInt(process.env.MAX_RETRIES || '2'),
@@ -69,6 +72,8 @@ async function renderPage(filePath, password) {
   } else {
     content = content.replace('{{PASSWORD}}', '');
   }
+  // 注入独立代理凭据（为空时前端回退旧版密码哈希鉴权）
+  content = content.replace('"{{PROXY_TOKEN}}"', JSON.stringify(config.proxyToken || ''));
   return content;
 }
 
@@ -128,21 +133,45 @@ function isValidUrl(urlString) {
 }
 
 // 验证代理请求的鉴权
+// - 配置了 PROXY_TOKEN：要求 token=HMAC(PROXY_TOKEN, `v1:${t}`)，且 t 在有效期内
+// - 未配置：回退旧版 auth=sha256(PASSWORD)，保持向后兼容
 function validateProxyAuth(req) {
+  if (config.proxyToken) {
+    const token = req.query.token;
+    const timestamp = Number(req.query.t);
+    if (!token || !Number.isFinite(timestamp)) {
+      console.warn('代理请求鉴权失败：缺少 token 或时间戳');
+      return false;
+    }
+    if (Math.abs(Date.now() - timestamp) > config.proxyTokenTtl * 1000) {
+      console.warn('代理请求鉴权失败：签名时间戳过期');
+      return false;
+    }
+    const expected = crypto
+      .createHmac('sha256', config.proxyToken)
+      .update(`v1:${timestamp}`)
+      .digest('hex');
+    if (!safeEqual(String(token), expected)) {
+      console.warn('代理请求鉴权失败：签名不匹配');
+      return false;
+    }
+    return true;
+  }
+
   const authHash = req.query.auth;
   const timestamp = req.query.t;
   
   // 获取服务器端密码哈希
   const serverPassword = config.password;
   if (!serverPassword) {
-    console.error('服务器未设置 PASSWORD 环境变量，代理访问被拒绝');
+    console.error('服务器未设置 PASSWORD/PROXY_TOKEN 环境变量，代理访问被拒绝');
     return false;
   }
   
   // 使用 crypto 模块计算 SHA-256 哈希
   const serverPasswordHash = crypto.createHash('sha256').update(serverPassword).digest('hex');
   
-  if (!authHash || !safeEqual(authHash, serverPasswordHash)) {
+  if (!authHash || !safeEqual(String(authHash), serverPasswordHash)) {
     console.warn('代理请求鉴权失败：密码哈希不匹配');
     return false;
   }

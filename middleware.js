@@ -37,6 +37,12 @@ export default async function middleware(request) {
     `window.__ENV__.PASSWORD = "${passwordHash}"; // SHA-256 hash`
   );
 
+  // 注入独立代理凭据（未配置时为空字符串，前端回退旧版鉴权）
+  modifiedHtml = modifiedHtml.replace(
+    '"{{PROXY_TOKEN}}"',
+    JSON.stringify(process.env.PROXY_TOKEN || '')
+  );
+
   // 修复Response构造
   return new Response(modifiedHtml, {
     status: response.status,

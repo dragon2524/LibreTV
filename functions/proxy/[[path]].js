@@ -36,6 +36,9 @@ export async function onRequest(context) {
     const CACHE_TTL = parseInt(env.CACHE_TTL || '86400'); // 默认 24 小时
     const MAX_RECURSION = parseInt(env.MAX_RECURSION || '5'); // 默认 5 层
     const FETCH_TIMEOUT = parseInt(env.FETCH_TIMEOUT || '15000'); // 单次上游请求超时
+    // 代理凭据：优先使用独立的 PROXY_TOKEN 做 HMAC 鉴权；未配置时回退到旧版 PASSWORD 哈希
+    const PROXY_TOKEN = env.PROXY_TOKEN || '';
+    const PROXY_TOKEN_TTL = parseInt(env.PROXY_TOKEN_TTL || '21600'); // 签名有效期，默认 6 小时
     // 广告过滤已移至播放器处理，代理不再执行
     let USER_AGENTS = [ // 提供一个基础的默认值
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
@@ -59,19 +62,59 @@ export async function onRequest(context) {
 
     // --- 辅助函数 ---
 
+    // 计算 HMAC-SHA256 十六进制签名（Workers 仅支持 WebCrypto）
+    async function hmacHex(secret, message) {
+        const encoder = new TextEncoder();
+        const key = await crypto.subtle.importKey(
+            'raw',
+            encoder.encode(secret),
+            { name: 'HMAC', hash: 'SHA-256' },
+            false,
+            ['sign']
+        );
+        const signature = await crypto.subtle.sign('HMAC', key, encoder.encode(message));
+        return Array.from(new Uint8Array(signature))
+            .map(b => b.toString(16).padStart(2, '0'))
+            .join('');
+    }
+
+    // 定长比较
+    function safeCompare(a, b) {
+        if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+        let diff = 0;
+        for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+        return diff === 0;
+    }
+
     // 验证代理请求的鉴权
+    // - 配置了 PROXY_TOKEN：要求 token=HMAC(PROXY_TOKEN, `v1:${t}`)，且 t 在有效期内
+    // - 未配置：回退旧版 auth=sha256(PASSWORD)，保持向后兼容
     async function validateAuth(request, env) {
         const url = new URL(request.url);
-        const authHash = url.searchParams.get('auth');
-        const timestamp = url.searchParams.get('t');
-        
+        const searchParams = url.searchParams;
+
+        if (PROXY_TOKEN) {
+            const token = searchParams.get('token');
+            const timestamp = Number(searchParams.get('t'));
+            if (!token || !Number.isFinite(timestamp)) return false;
+            if (Math.abs(Date.now() - timestamp) > PROXY_TOKEN_TTL * 1000) {
+                console.warn('代理请求鉴权失败：签名时间戳过期');
+                return false;
+            }
+            const expected = await hmacHex(PROXY_TOKEN, `v1:${timestamp}`);
+            return safeCompare(token, expected);
+        }
+
+        const authHash = searchParams.get('auth');
+        const timestamp = searchParams.get('t');
+
         // 获取服务器端密码
         const serverPassword = env.PASSWORD;
         if (!serverPassword) {
-            console.error('服务器未设置 PASSWORD 环境变量，代理访问被拒绝');
+            console.error('服务器未设置 PASSWORD/PROXY_TOKEN 环境变量，代理访问被拒绝');
             return false;
         }
-        
+
         // 使用 SHA-256 哈希算法（与其他平台保持一致）
         // 在 Cloudflare Workers 中使用 crypto.subtle
         try {
@@ -80,8 +123,8 @@ export async function onRequest(context) {
             const hashBuffer = await crypto.subtle.digest('SHA-256', data);
             const hashArray = Array.from(new Uint8Array(hashBuffer));
             const serverPasswordHash = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-            
-            if (!authHash || authHash !== serverPasswordHash) {
+
+            if (!authHash || !safeCompare(authHash, serverPasswordHash)) {
                 console.warn('代理请求鉴权失败：密码哈希不匹配');
                 return false;
             }
@@ -89,7 +132,7 @@ export async function onRequest(context) {
             console.error('计算密码哈希失败:', error);
             return false;
         }
-        
+
         // 验证时间戳（10分钟有效期）
         if (timestamp) {
             const now = Date.now();
@@ -99,7 +142,7 @@ export async function onRequest(context) {
                 return false;
             }
         }
-        
+
         return true;
     }
 
@@ -111,9 +154,15 @@ export async function onRequest(context) {
         }), 401, { 'Content-Type': 'application/json' });
     }
 
-    // 记录本次请求的 auth，供重写 m3u8 内地址时复用
-    const rawAuth = url.searchParams.get('auth');
-    authQuery = rawAuth ? `?auth=${encodeURIComponent(rawAuth)}` : '';
+    // 记录本次请求的鉴权参数，供重写 m3u8 内地址时复用
+    if (PROXY_TOKEN) {
+        const t = Date.now();
+        const signature = await hmacHex(PROXY_TOKEN, `v1:${t}`);
+        authQuery = `?token=${encodeURIComponent(signature)}&t=${t}`;
+    } else {
+        const rawAuth = url.searchParams.get('auth');
+        authQuery = rawAuth ? `?auth=${encodeURIComponent(rawAuth)}` : '';
+    }
 
     // 输出调试日志 (需要设置 DEBUG: true 环境变量)
     function logDebug(message) {
@@ -286,7 +335,7 @@ export async function onRequest(context) {
     }
 
     // 获取远程内容及其类型
-    async function fetchContentWithType(targetUrl) {
+    async function fetchContentWithType(targetUrl, rangeHeader) {
         const headers = new Headers({
             'User-Agent': getRandomUserAgent(),
             'Accept': '*/*',
@@ -295,6 +344,8 @@ export async function onRequest(context) {
             // 尝试设置 Referer 为目标网站的域名，或者传递原始 Referer
             'Referer': request.headers.get('Referer') || new URL(targetUrl).origin
         });
+        // 透传 Range，支持播放器拖拽与分段请求
+        if (rangeHeader) headers.set('Range', rangeHeader);
 
         // 上游超时需覆盖响应体读取
         const controller = new AbortController();
@@ -305,18 +356,20 @@ export async function onRequest(context) {
             logDebug(`开始直接请求: ${targetUrl}`);
             // Cloudflare Functions 的 fetch 默认支持重定向
             const response = await fetch(targetUrl, { headers, redirect: 'follow', signal: controller.signal });
+            const status = response.status;
 
-            if (!response.ok) {
+            // 206 Partial Content 也是成功响应
+            if (!response.ok && status !== 206) {
                  const errorBody = await response.text().catch(() => '');
-                 logDebug(`请求失败: ${response.status} ${response.statusText} - ${targetUrl}`);
-                 throw new Error(`HTTP error ${response.status}: ${response.statusText}. URL: ${targetUrl}. Body: ${errorBody.substring(0, 150)}`);
+                 logDebug(`请求失败: ${status} ${response.statusText} - ${targetUrl}`);
+                 throw new Error(`HTTP error ${status}: ${response.statusText}. URL: ${targetUrl}. Body: ${errorBody.substring(0, 150)}`);
             }
 
-            // 读取响应内容为文本
-            const content = await response.text();
+            // 二进制安全读取，避免 ts/图片等被 UTF-8 解码破坏
+            const bytes = await response.arrayBuffer();
             const contentType = response.headers.get('Content-Type') || '';
-            logDebug(`请求成功: ${targetUrl}, Content-Type: ${contentType}, 内容长度: ${content.length}`);
-            return { content, contentType, responseHeaders: response.headers }; // 同时返回原始响应头
+            logDebug(`请求成功: ${targetUrl}, Content-Type: ${contentType}, 字节数: ${bytes.byteLength}`);
+            return { bytes, contentType, status, responseHeaders: response.headers }; // 同时返回原始响应头
 
         } catch (error) {
              logDebug(`请求彻底失败: ${targetUrl}: ${error.message}`);
@@ -324,6 +377,20 @@ export async function onRequest(context) {
             throw new Error(`请求目标URL失败 ${targetUrl}: ${error.message}`);
         } finally {
             clearTimeout(timeoutId);
+        }
+    }
+
+    // 从原始字节判断是否为 m3u8（只看前 1KB）
+    function isM3u8Buffer(bytes, contentType) {
+        if (contentType && (contentType.includes('application/vnd.apple.mpegurl') || contentType.includes('application/x-mpegurl') || contentType.includes('audio/mpegurl'))) {
+            return true;
+        }
+        if (!bytes || bytes.byteLength === 0) return false;
+        try {
+            const head = new TextDecoder('utf-8').decode(bytes.slice(0, 1024));
+            return head.trimStart().startsWith('#EXTM3U');
+        } catch {
+            return false;
         }
     }
 
@@ -501,7 +568,8 @@ export async function onRequest(context) {
         }
 
         logDebug(`选择的子列表 (带宽: ${highestBandwidth}): ${bestVariantUrl}`);
-        const { content: variantContent, contentType: variantContentType } = await fetchContentWithType(bestVariantUrl);
+        const { bytes: variantBytes, contentType: variantContentType } = await fetchContentWithType(bestVariantUrl);
+        const variantContent = new TextDecoder('utf-8').decode(variantBytes);
 
         if (!isM3u8Content(variantContent, variantContentType)) {
             logDebug(`获取到的子列表 ${bestVariantUrl} 不是 M3U8 内容 (类型: ${variantContentType})。可能直接是媒体文件，返回原始内容。`);
@@ -549,6 +617,9 @@ export async function onRequest(context) {
 
         logDebug(`收到代理请求: ${targetUrl}`);
 
+        // 透传 Range，支持播放器拖拽
+        const rangeHeader = request.headers.get('Range');
+
         // --- 缓存检查 (KV) ---
         const cacheKey = `proxy_raw:${targetUrl}`; // 使用原始内容的缓存键
         let kvNamespace = null;
@@ -560,7 +631,7 @@ export async function onRequest(context) {
             kvNamespace = null;
         }
 
-        if (kvNamespace) {
+        if (kvNamespace && !rangeHeader) {
             try {
                 const cachedDataJson = await kvNamespace.get(cacheKey); // 直接获取字符串
                 if (cachedDataJson) {
@@ -588,18 +659,19 @@ export async function onRequest(context) {
             }
         }
 
-        // --- 实际请求 ---
-        const { content, contentType, responseHeaders } = await fetchContentWithType(targetUrl);
+        // --- 实际请求（二进制安全读取，支持 Range） ---
+        const { bytes, contentType, status, responseHeaders } = await fetchContentWithType(targetUrl, rangeHeader);
+        const isM3u8 = status === 200 && isM3u8Buffer(bytes, contentType);
 
-        // --- 写入缓存 (KV) ---
-        if (kvNamespace) {
+        // --- 写入缓存 (KV)：只缓存无 Range 的 m3u8 文本，二进制不进 KV ---
+        if (kvNamespace && isM3u8 && !rangeHeader) {
              try {
                  const headersToCache = {};
                  responseHeaders.forEach((value, key) => { headersToCache[key.toLowerCase()] = value; });
+                 const content = new TextDecoder('utf-8').decode(bytes);
                  const cacheValue = { body: content, headers: JSON.stringify(headersToCache) };
                  // 注意 KV 写入限制；m3u8 需按列表类型设置更短的 TTL
-                 const rawTtl = isM3u8Content(content, contentType) ? getKvTtl(content) : Math.max(60, CACHE_TTL);
-                 waitUntil(kvNamespace.put(cacheKey, JSON.stringify(cacheValue), { expirationTtl: rawTtl }));
+                 waitUntil(kvNamespace.put(cacheKey, JSON.stringify(cacheValue), { expirationTtl: getKvTtl(content) }));
                  logDebug(`已将原始内容写入缓存: ${targetUrl}`);
             } catch (kvError) {
                  logDebug(`向 KV 写入缓存失败 (${cacheKey}): ${kvError.message}`);
@@ -608,19 +680,31 @@ export async function onRequest(context) {
         }
 
         // --- 处理响应 ---
-        if (isM3u8Content(content, contentType)) {
+        if (isM3u8) {
             logDebug(`内容是 M3U8，开始处理: ${targetUrl}`);
+            const content = new TextDecoder('utf-8').decode(bytes);
             const processedM3u8 = await processM3u8Content(targetUrl, content, 0, env);
             return createM3u8Response(processedM3u8);
         } else {
-            logDebug(`内容不是 M3U8 (类型: ${contentType})，直接返回: ${targetUrl}`);
-            const finalHeaders = new Headers(responseHeaders);
+            logDebug(`内容不是 M3U8 (类型: ${contentType}, 状态: ${status})，按字节透传: ${targetUrl}`);
+            const finalHeaders = new Headers();
+            responseHeaders.forEach((value, key) => {
+                const lowerKey = key.toLowerCase();
+                if (!lowerKey.startsWith('access-control-') &&
+                    lowerKey !== 'content-encoding' &&
+                    lowerKey !== 'content-length') {
+                    finalHeaders.set(key, value);
+                }
+            });
+            finalHeaders.set('Content-Type', contentType || 'application/octet-stream');
+            finalHeaders.set('Content-Length', String(bytes.byteLength));
+            finalHeaders.set('Accept-Ranges', 'bytes');
             finalHeaders.set('Cache-Control', `public, max-age=${CACHE_TTL}`);
             // 添加 CORS 头，确保非 M3U8 内容也能跨域访问（例如图片、字幕文件等）
             finalHeaders.set("Access-Control-Allow-Origin", "*");
             finalHeaders.set("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS");
             finalHeaders.set("Access-Control-Allow-Headers", "*");
-            return createResponse(content, 200, finalHeaders);
+            return new Response(bytes, { status: status || 200, headers: finalHeaders });
         }
 
     } catch (error) {

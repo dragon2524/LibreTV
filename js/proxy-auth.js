@@ -56,9 +56,20 @@ async function getPasswordHash() {
 
 /**
  * 为代理请求URL添加鉴权参数
+ * - 配置了 PROXY_TOKEN：使用 HMAC(PROXY_TOKEN, `v1:${t}`) 签名，密码不再直接参与代理鉴权
+ * - 未配置：沿用旧版 auth=密码哈希，保持向后兼容
  */
 async function addAuthToProxyUrl(url) {
     try {
+        const proxyToken = (window.__ENV__ && window.__ENV__.PROXY_TOKEN) || '';
+        if (proxyToken) {
+            const { hmacSha256Hex } = await import('./sha256.js');
+            const timestamp = Date.now();
+            const signature = await hmacSha256Hex(`v1:${timestamp}`, proxyToken);
+            const separator = url.includes('?') ? '&' : '?';
+            return `${url}${separator}token=${encodeURIComponent(signature)}&t=${timestamp}`;
+        }
+
         const hash = await getPasswordHash();
         if (!hash) {
             console.warn('无法获取密码哈希，代理请求可能失败');

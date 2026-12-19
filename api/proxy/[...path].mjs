@@ -10,8 +10,28 @@ const CACHE_TTL = parseInt(process.env.CACHE_TTL || '86400', 10); // 默认 24 �
 const MAX_RECURSION = parseInt(process.env.MAX_RECURSION || '5', 10); // 默认 5 层
 const FETCH_TIMEOUT = parseInt(process.env.FETCH_TIMEOUT || '15000', 10); // 单次上游请求超时
 
+// 代理凭据：优先使用独立的 PROXY_TOKEN 做 HMAC 鉴权；未配置时回退到旧版 PASSWORD 哈希
+const PROXY_TOKEN = process.env.PROXY_TOKEN || '';
+const PROXY_TOKEN_TTL = parseInt(process.env.PROXY_TOKEN_TTL || '21600', 10); // 签名有效期，默认 6 小时
+
 // 重写 m3u8 内地址时需要携带鉴权参数（分片/密钥请求不会再经过前端补 auth）
 let proxyAuthQuery = '';
+
+function hmacHex(secret, message) {
+    return crypto.createHmac('sha256', secret).update(message).digest('hex');
+}
+
+function safeCompare(a, b) {
+    if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+    return crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+}
+
+// 为二次请求（m3u8 分片/密钥）现签一个短参数
+function buildSignedQuery() {
+    const t = Date.now();
+    const signature = hmacHex(PROXY_TOKEN, `v1:${t}`);
+    return `?token=${encodeURIComponent(signature)}&t=${t}`;
+}
 
 // --- User Agent 处理 ---
 // 默认 User Agent 列表
@@ -189,7 +209,7 @@ function getRandomUserAgent() {
     return USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
 }
 
-async function fetchContentWithType(targetUrl, requestHeaders) {
+async function fetchContentWithType(targetUrl, requestHeaders, rangeHeader) {
     // 准备请求头
     const headers = {
         'User-Agent': getRandomUserAgent(),
@@ -198,6 +218,8 @@ async function fetchContentWithType(targetUrl, requestHeaders) {
         // 尝试设置一个合理的 Referer
         'Referer': requestHeaders['referer'] || new URL(targetUrl).origin,
     };
+    // 透传 Range，支持播放器拖拽与分段请求
+    if (rangeHeader) headers['Range'] = rangeHeader;
     // 清理空值的头
     Object.keys(headers).forEach(key => headers[key] === undefined || headers[key] === null || headers[key] === '' ? delete headers[key] : {});
 
@@ -210,23 +232,24 @@ async function fetchContentWithType(targetUrl, requestHeaders) {
     try {
         // 发起 fetch 请求
         const response = await fetch(targetUrl, { headers, redirect: 'follow', signal: controller.signal });
+        const status = response.status;
 
-        // 检查响应是否成功
-        if (!response.ok) {
+        // 206 Partial Content 也是成功响应
+        if (!response.ok && status !== 206) {
             const errorBody = await response.text().catch(() => ''); // 尝试获取错误响应体
-            logDebug(`请求失败: ${response.status} ${response.statusText} - ${targetUrl}`);
+            logDebug(`请求失败: ${status} ${response.statusText} - ${targetUrl}`);
             // 创建一个包含状态码的错误对象
-            const err = new Error(`HTTP 错误 ${response.status}: ${response.statusText}. URL: ${targetUrl}. Body: ${errorBody.substring(0, 200)}`);
-            err.status = response.status; // 将状态码附加到错误对象
+            const err = new Error(`HTTP 错误 ${status}: ${response.statusText}. URL: ${targetUrl}. Body: ${errorBody.substring(0, 200)}`);
+            err.status = status; // 将状态码附加到错误对象
             throw err; // 抛出错误
         }
 
-        // 读取响应内容
-        const content = await response.text();
+        // 二进制安全读取，避免 ts/图片等被 UTF-8 解码破坏
+        const buffer = Buffer.from(await response.arrayBuffer());
         const contentType = response.headers.get('content-type') || '';
-        logDebug(`请求成功: ${targetUrl}, Content-Type: ${contentType}, 内容长度: ${content.length}`);
+        logDebug(`请求成功: ${targetUrl}, Content-Type: ${contentType}, 字节数: ${buffer.length}`);
         // 返回结果
-        return { content, contentType, responseHeaders: response.headers };
+        return { buffer, contentType, status, responseHeaders: response.headers };
 
     } catch (error) {
         // 捕获 fetch 本身的错误（网络、超时等）或上面抛出的 HTTP 错误
@@ -243,6 +266,19 @@ function isM3u8Content(content, contentType) {
         return true;
     }
     return content && typeof content === 'string' && content.trim().startsWith('#EXTM3U');
+}
+
+// 从原始字节判断是否为 m3u8（只看前 1KB，避免无意义解码）
+function isM3u8Buffer(buffer, contentType) {
+    if (contentType && (contentType.includes('application/vnd.apple.mpegurl') || contentType.includes('application/x-mpegurl') || contentType.includes('audio/mpegurl'))) {
+        return true;
+    }
+    if (!buffer || buffer.length === 0) return false;
+    try {
+        return buffer.subarray(0, 1024).toString('utf8').trimStart().startsWith('#EXTM3U');
+    } catch {
+        return false;
+    }
 }
 
 function processKeyLine(line, baseUrl) {
@@ -347,7 +383,8 @@ async function processMasterPlaylist(url, content, recursionDepth) {
 
     logDebug(`选择的子播放列表 (带宽: ${highestBandwidth}): ${bestVariantUrl}`);
     // 请求选定的子播放列表内容 (注意：这里传递 {} 作为请求头，不传递客户端的原始请求头)
-    const { content: variantContent, contentType: variantContentType } = await fetchContentWithType(bestVariantUrl, {});
+    const { buffer: variantBuffer, contentType: variantContentType } = await fetchContentWithType(bestVariantUrl, {});
+    const variantContent = variantBuffer.toString('utf8');
 
     // 检查获取的内容是否是 M3U8
     if (!isM3u8Content(variantContent, variantContentType)) {
@@ -361,26 +398,40 @@ async function processMasterPlaylist(url, content, recursionDepth) {
 
 /**
  * 验证代理请求的鉴权
+ * - 配置了 PROXY_TOKEN：要求 token=HMAC(PROXY_TOKEN, `v1:${t}`)，且 t 在有效期内
+ * - 未配置：回退旧版 auth=sha256(PASSWORD)，保持向后兼容
  */
-async function validateAuth(req) {
+function validateAuth(req) {
+    if (PROXY_TOKEN) {
+        const rawToken = Array.isArray(req.query.token) ? req.query.token[0] : req.query.token;
+        const rawTs = Array.isArray(req.query.t) ? req.query.t[0] : req.query.t;
+        const timestamp = Number(rawTs);
+        if (!rawToken || !Number.isFinite(timestamp)) return false;
+        if (Math.abs(Date.now() - timestamp) > PROXY_TOKEN_TTL * 1000) {
+            console.warn('代理请求鉴权失败：签名时间戳过期');
+            return false;
+        }
+        return safeCompare(String(rawToken), hmacHex(PROXY_TOKEN, `v1:${timestamp}`));
+    }
+
     const authHash = req.query.auth;
     const timestamp = req.query.t;
-    
+
     // 获取服务器端密码哈希
     const serverPassword = process.env.PASSWORD;
     if (!serverPassword) {
-        console.error('服务器未设置 PASSWORD 环境变量，代理访问被拒绝');
+        console.error('服务器未设置 PASSWORD/PROXY_TOKEN 环境变量，代理访问被拒绝');
         return false;
     }
-    
+
     // 使用 crypto 模块计算 SHA-256 哈希
     const serverPasswordHash = crypto.createHash('sha256').update(serverPassword).digest('hex');
-    
-    if (!authHash || authHash !== serverPasswordHash) {
+
+    if (!authHash || !safeCompare(String(authHash), serverPasswordHash)) {
         console.warn('代理请求鉴权失败：密码哈希不匹配');
         return false;
     }
-    
+
     // 验证时间戳（10分钟有效期）
     if (timestamp) {
         const now = Date.now();
@@ -390,7 +441,7 @@ async function validateAuth(req) {
             return false;
         }
     }
-    
+
     return true;
 }
 
@@ -420,7 +471,7 @@ export default async function handler(req, res) {
     try { // ---- 开始主处理逻辑的 try 块 ----
 
         // --- 验证鉴权 ---
-        const isAuthorized = await validateAuth(req);
+        const isAuthorized = validateAuth(req);
         if (!isAuthorized) {
             console.warn('代理请求鉴权失败');
             res.status(401).json({
@@ -430,9 +481,11 @@ export default async function handler(req, res) {
             return;
         }
 
-        // 记录本次请求的 auth，供重写 m3u8 内地址时复用
+        // 记录本次请求的鉴权参数，供重写 m3u8 内地址时复用
         const rawAuth = Array.isArray(req.query.auth) ? req.query.auth[0] : req.query.auth;
-        proxyAuthQuery = rawAuth ? `?auth=${encodeURIComponent(String(rawAuth))}` : '';
+        proxyAuthQuery = PROXY_TOKEN
+            ? buildSignedQuery()
+            : (rawAuth ? `?auth=${encodeURIComponent(String(rawAuth))}` : '');
 
         // --- 提取目标 URL (主要依赖 req.query["...path"]) ---
         // Vercel 将 :path* 捕获的内容（可能包含斜杠）放入 req.query["...path"] 数组
@@ -484,11 +537,17 @@ export default async function handler(req, res) {
 
         console.info(`开始处理目标 URL 的代理请求: ${targetUrl}`);
 
-        // --- 获取并处理目标内容 ---
-        const { content, contentType, responseHeaders } = await fetchContentWithType(targetUrl, req.headers);
+        // --- 获取并处理目标内容（透传 Range，二进制安全读取） ---
+        const rangeHeader = req.headers.range;
+        const { buffer, contentType, status, responseHeaders } = await fetchContentWithType(
+            targetUrl,
+            req.headers,
+            rangeHeader
+        );
 
         // --- 如果是 M3U8，处理并返回 ---
-        if (isM3u8Content(content, contentType)) {
+        if (status === 200 && isM3u8Buffer(buffer, contentType)) {
+            const content = buffer.toString('utf8');
             console.info(`正在处理 M3U8 内容: ${targetUrl}`);
             const processedM3u8 = await processM3u8Content(targetUrl, content);
 
@@ -503,23 +562,27 @@ export default async function handler(req, res) {
                 .send(processedM3u8); // 发送 M3U8 文本
 
         } else {
-            // --- 如果不是 M3U8，直接返回原始内容 ---
-            console.info(`直接返回非 M3U8 内容: ${targetUrl}, 类型: ${contentType}`);
+            // --- 非 M3U8：按字节原样透传（含 206 Partial Content） ---
+            console.info(`直接返回非 M3U8 内容: ${targetUrl}, 类型: ${contentType}, 状态: ${status}`);
 
             // 设置原始响应头，但排除有问题的头和 CORS 头（已设置）
             responseHeaders.forEach((value, key) => {
                  const lowerKey = key.toLowerCase();
                  if (!lowerKey.startsWith('access-control-') &&
-                     lowerKey !== 'content-encoding' && // 很重要！
-                     lowerKey !== 'content-length') {   // 很重要！
-                     res.setHeader(key, value); // 设置其他原始头
+                     lowerKey !== 'content-encoding' && // node-fetch 已解压
+                     lowerKey !== 'content-length') {   // 以实际字节数为准
+                     res.setHeader(key, value);
                  }
              });
             // 设置我们自己的缓存策略
             res.setHeader('Cache-Control', `public, max-age=${CACHE_TTL}`);
+            res.setHeader('Accept-Ranges', 'bytes');
+            res.setHeader('Content-Length', String(buffer.length));
+            if (!res.getHeader('Content-Type')) {
+                res.setHeader('Content-Type', contentType || 'application/octet-stream');
+            }
 
-            // 发送原始（已解压）内容
-            res.status(200).send(content);
+            res.status(status).end(buffer);
         }
 
     // ---- 结束主处理逻辑的 try 块 ----

@@ -10,8 +10,28 @@ const CACHE_TTL = parseInt(process.env.CACHE_TTL || '86400', 10); // Default 24 
 const MAX_RECURSION = parseInt(process.env.MAX_RECURSION || '5', 10); // Default 5 levels
 const FETCH_TIMEOUT = parseInt(process.env.FETCH_TIMEOUT || '15000', 10); // Upstream timeout
 
+// 代理凭据：优先使用独立的 PROXY_TOKEN 做 HMAC 鉴权；未配置时回退到旧版 PASSWORD 哈希
+const PROXY_TOKEN = process.env.PROXY_TOKEN || '';
+const PROXY_TOKEN_TTL = parseInt(process.env.PROXY_TOKEN_TTL || '21600', 10); // 签名有效期，默认 6 小时
+
 // 重写 m3u8 内地址时需要携带鉴权参数（分片/密钥请求不会再经过前端补 auth）
 let proxyAuthQuery = '';
+
+function hmacHex(secret, message) {
+    return crypto.createHmac('sha256', secret).update(message).digest('hex');
+}
+
+function safeCompare(a, b) {
+    if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+    return crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+}
+
+// 为二次请求（m3u8 分片/密钥）现签一个短参数
+function buildSignedQuery() {
+    const t = Date.now();
+    const signature = hmacHex(PROXY_TOKEN, `v1:${t}`);
+    return `?token=${encodeURIComponent(signature)}&t=${t}`;
+}
 
 // --- User Agent Handling ---
 let USER_AGENTS = [
@@ -140,27 +160,41 @@ function getRandomUserAgent() { return USER_AGENTS[Math.floor(Math.random() * US
 
 /**
  * 验证代理请求的鉴权
+ * - 配置了 PROXY_TOKEN：要求 token=HMAC(PROXY_TOKEN, `v1:${t}`)，且 t 在有效期内
+ * - 未配置：回退旧版 auth=sha256(PASSWORD)，保持向后兼容
  */
 function validateAuth(event) {
     const params = new URLSearchParams(event.queryStringParameters || {});
+
+    if (PROXY_TOKEN) {
+        const rawToken = params.get('token');
+        const timestamp = Number(params.get('t'));
+        if (!rawToken || !Number.isFinite(timestamp)) return false;
+        if (Math.abs(Date.now() - timestamp) > PROXY_TOKEN_TTL * 1000) {
+            console.warn('代理请求鉴权失败：签名时间戳过期');
+            return false;
+        }
+        return safeCompare(rawToken, hmacHex(PROXY_TOKEN, `v1:${timestamp}`));
+    }
+
     const authHash = params.get('auth');
     const timestamp = params.get('t');
-    
+
     // 获取服务器端密码哈希
     const serverPassword = process.env.PASSWORD;
     if (!serverPassword) {
-        console.error('服务器未设置 PASSWORD 环境变量，代理访问被拒绝');
+        console.error('服务器未设置 PASSWORD/PROXY_TOKEN 环境变量，代理访问被拒绝');
         return false;
     }
-    
+
     // 使用 crypto 模块计算 SHA-256 哈希
     const serverPasswordHash = crypto.createHash('sha256').update(serverPassword).digest('hex');
-    
-    if (!authHash || authHash !== serverPasswordHash) {
+
+    if (!authHash || !safeCompare(authHash, serverPasswordHash)) {
         console.warn('代理请求鉴权失败：密码哈希不匹配');
         return false;
     }
-    
+
     // 验证时间戳（10分钟有效期）
     if (timestamp) {
         const now = Date.now();
@@ -170,17 +204,19 @@ function validateAuth(event) {
             return false;
         }
     }
-    
+
     return true;
 }
 
-async function fetchContentWithType(targetUrl, requestHeaders) {
+async function fetchContentWithType(targetUrl, requestHeaders, rangeHeader) {
     const headers = {
         'User-Agent': getRandomUserAgent(),
         'Accept': requestHeaders['accept'] || '*/*',
         'Accept-Language': requestHeaders['accept-language'] || 'zh-CN,zh;q=0.9,en;q=0.8',
         'Referer': requestHeaders['referer'] || new URL(targetUrl).origin,
     };
+    // 透传 Range，支持播放器拖拽与分段请求
+    if (rangeHeader) headers['Range'] = rangeHeader;
     Object.keys(headers).forEach(key => headers[key] === undefined || headers[key] === null || headers[key] === '' ? delete headers[key] : {});
     logDebug(`Fetching target: ${targetUrl} with headers: ${JSON.stringify(headers)}`);
     // 上游超时需覆盖响应体读取
@@ -188,21 +224,39 @@ async function fetchContentWithType(targetUrl, requestHeaders) {
     const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT);
     try {
         const response = await fetch(targetUrl, { headers, redirect: 'follow', signal: controller.signal });
-        if (!response.ok) {
+        const status = response.status;
+
+        // 206 Partial Content 也是成功响应
+        if (!response.ok && status !== 206) {
             const errorBody = await response.text().catch(() => '');
-            logDebug(`Fetch failed: ${response.status} ${response.statusText} - ${targetUrl}`);
-            const err = new Error(`HTTP error ${response.status}: ${response.statusText}. URL: ${targetUrl}. Body: ${errorBody.substring(0, 200)}`);
-            err.status = response.status; throw err;
+            logDebug(`Fetch failed: ${status} ${response.statusText} - ${targetUrl}`);
+            const err = new Error(`HTTP error ${status}: ${response.statusText}. URL: ${targetUrl}. Body: ${errorBody.substring(0, 200)}`);
+            err.status = status; throw err;
         }
-        const content = await response.text();
+
+        // 二进制安全读取，避免 ts/图片等被 UTF-8 解码破坏
+        const buffer = Buffer.from(await response.arrayBuffer());
         const contentType = response.headers.get('content-type') || '';
-        logDebug(`Fetch success: ${targetUrl}, Content-Type: ${contentType}, Length: ${content.length}`);
-        return { content, contentType, responseHeaders: response.headers };
+        logDebug(`Fetch success: ${targetUrl}, Content-Type: ${contentType}, Bytes: ${buffer.length}`);
+        return { buffer, contentType, status, responseHeaders: response.headers };
     } catch (error) {
         logDebug(`Fetch exception for ${targetUrl}: ${error.message}`);
         throw new Error(`Failed to fetch target URL ${targetUrl}: ${error.message}`);
     } finally {
         clearTimeout(timeoutId);
+    }
+}
+
+// 从原始字节判断是否为 m3u8（只看前 1KB）
+function isM3u8Buffer(buffer, contentType) {
+    if (contentType && (contentType.includes('application/vnd.apple.mpegurl') || contentType.includes('application/x-mpegurl') || contentType.includes('audio/mpegurl'))) {
+        return true;
+    }
+    if (!buffer || buffer.length === 0) return false;
+    try {
+        return buffer.subarray(0, 1024).toString('utf8').trimStart().startsWith('#EXTM3U');
+    } catch {
+        return false;
     }
 }
 
@@ -236,7 +290,8 @@ async function processMasterPlaylist(url, content, recursionDepth) {
     if (!bestVariantUrl) { logDebug(`No BANDWIDTH found, trying first URI in: ${url}`); for (let i = 0; i < lines.length; i++) { const line = lines[i].trim(); if (line && !line.startsWith('#') && line.match(/\.m3u8($|\?.*)/i)) { bestVariantUrl = resolveUrl(baseUrl, line); logDebug(`Fallback: Found first sub-playlist URI: ${bestVariantUrl}`); break; } } }
     if (!bestVariantUrl) { logDebug(`No valid sub-playlist URI found in master: ${url}. Processing as media playlist.`); return processMediaPlaylist(url, content); }
     logDebug(`Selected sub-playlist (Bandwidth: ${highestBandwidth}): ${bestVariantUrl}`);
-    const { content: variantContent, contentType: variantContentType } = await fetchContentWithType(bestVariantUrl, {});
+    const { buffer: variantBuffer, contentType: variantContentType } = await fetchContentWithType(bestVariantUrl, {});
+    const variantContent = variantBuffer.toString('utf8');
     if (!isM3u8Content(variantContent, variantContentType)) { logDebug(`Fetched sub-playlist ${bestVariantUrl} is not M3U8 (Type: ${variantContentType}). Treating as media playlist.`); return processMediaPlaylist(bestVariantUrl, variantContent); }
     return await processM3u8Content(bestVariantUrl, variantContent, recursionDepth + 1);
 }
@@ -284,9 +339,11 @@ export const handler = async (event, context) => {
         };
     }
 
-    // 记录本次请求的 auth，供重写 m3u8 内地址时复用
+    // 记录本次请求的鉴权参数，供重写 m3u8 内地址时复用
     const rawAuth = new URLSearchParams(event.queryStringParameters || {}).get('auth');
-    proxyAuthQuery = rawAuth ? `?auth=${encodeURIComponent(rawAuth)}` : '';
+    proxyAuthQuery = PROXY_TOKEN
+        ? buildSignedQuery()
+        : (rawAuth ? `?auth=${encodeURIComponent(rawAuth)}` : '');
 
     // --- Extract Target URL ---
     // Based on netlify.toml rewrite: from = "/proxy/*" to = "/.netlify/functions/proxy/:splat"
@@ -329,11 +386,17 @@ export const handler = async (event, context) => {
     logDebug(`Processing proxy request for target: ${targetUrl}`);
 
     try {
-        // Fetch Original Content (Pass Netlify event headers)
-        const { content, contentType, responseHeaders } = await fetchContentWithType(targetUrl, event.headers);
+        // Fetch Original Content (Pass Netlify event headers, forward Range)
+        const rangeHeader = event.headers.range || event.headers.Range;
+        const { buffer, contentType, status, responseHeaders } = await fetchContentWithType(
+            targetUrl,
+            event.headers,
+            rangeHeader
+        );
 
         // --- Process if M3U8 ---
-        if (isM3u8Content(content, contentType)) {
+        if (status === 200 && isM3u8Buffer(buffer, contentType)) {
+            const content = buffer.toString('utf8');
             logDebug(`Processing M3U8 content: ${targetUrl}`);
             const processedM3u8 = await processM3u8Content(targetUrl, content);
 
@@ -350,8 +413,8 @@ export const handler = async (event, context) => {
                 body: processedM3u8, // Netlify expects body as string
             };
         } else {
-            // --- Return Original Content (Non-M3U8) ---
-            logDebug(`Returning non-M3U8 content directly: ${targetUrl}, Type: ${contentType}`);
+            // --- Return Original Content (Non-M3U8, binary safe) ---
+            logDebug(`Returning non-M3U8 content directly: ${targetUrl}, Type: ${contentType}, Status: ${status}`);
 
             // Prepare headers for Netlify response object
             const netlifyHeaders = { ...corsHeaders };
@@ -365,12 +428,17 @@ export const handler = async (event, context) => {
                  }
              });
             netlifyHeaders['Cache-Control'] = `public, max-age=${CACHE_TTL}`; // Set our cache policy
+            netlifyHeaders['Accept-Ranges'] = 'bytes';
+            netlifyHeaders['Content-Length'] = String(buffer.length);
+            if (!netlifyHeaders['Content-Type'] && !netlifyHeaders['content-type']) {
+                netlifyHeaders['Content-Type'] = contentType || 'application/octet-stream';
+            }
 
             return {
-                statusCode: 200,
+                statusCode: status || 200,
                 headers: netlifyHeaders,
-                body: content, // Body as string
-                // isBase64Encoded: false, // Set true only if returning binary data as base64
+                body: buffer.toString('base64'),
+                isBase64Encoded: true, // 二进制内容必须 base64 编码返回
             };
         }
 
