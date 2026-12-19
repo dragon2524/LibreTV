@@ -10,8 +10,11 @@
     <link rel="icon" href="image/logo.png">
     <link rel="apple-touch-icon" href="image/logo-black.png">
     <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#000000">
 
-    <script src="libs/tailwindcss.min.js"></script>
+    <!-- Tailwind 预编译产物（约 31KB），替代 400KB+ 的运行时 CDN；加载失败时由 tailwind-fallback.js 回退 -->
+    <link rel="stylesheet" href="css/tailwind.build.css">
+    <script src="js/tailwind-fallback.js" defer></script>
     <script src="js/version-check.js"></script>
     <link rel="stylesheet" href="css/styles.css">
     <link rel="stylesheet" href="css/player.css">
@@ -223,8 +226,8 @@
         window._jsSha256 = window.sha256;
     </script>
     
-    <script src="libs/hls.min.js" crossorigin="anonymous"></script>
-    <script src="libs/artplayer.min.js" crossorigin="anonymous"></script>
+    <script src="libs/hls.min.js" crossorigin="anonymous" defer></script>
+    <script src="libs/artplayer.min.js" crossorigin="anonymous" defer></script>
 
     <script src="js/config.js"></script>
     <script src="js/proxy-auth.js"></script>
@@ -233,7 +236,7 @@
     <script src="js/ui.js"></script>
     <script src="js/api.js"></script>
     <script src="js/search.js"></script>
-    <script src="js/player.js"></script>
+    <script src="js/player.js" defer></script>
 
     <script>
         // 创建全局环境变量对象

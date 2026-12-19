@@ -973,3 +973,75 @@ function showImportBox(fun) {
         fun(fileInput.files[0]);
     });
 }
+
+// ---------- 可访问性：键盘操作、焦点管理与读屏状态 ----------
+(function setupAccessibility() {
+    // 记录打开弹窗前聚焦的元素，关闭后还回去
+    let lastFocusedElement = null;
+
+    function init() {
+        const modal = document.getElementById('modal');
+
+        // Esc 依次关闭最上层的浮层
+        document.addEventListener('keydown', (e) => {
+            if (e.key !== 'Escape') return;
+
+            const modalEl = document.getElementById('modal');
+            if (modalEl && !modalEl.classList.contains('hidden')) {
+                closeModal();
+                return;
+            }
+
+            const settings = document.getElementById('settingsPanel');
+            if (settings && settings.classList.contains('show')) {
+                settings.classList.remove('show');
+                return;
+            }
+
+            const history = document.getElementById('historyPanel');
+            if (history && history.classList.contains('show')) {
+                history.classList.remove('show');
+            }
+        });
+
+        // 同步弹窗与侧栏的 aria-hidden，并在弹窗关闭后把焦点还给触发元素
+        const observer = new MutationObserver(() => {
+            let anyOpen = false;
+
+            ['modal', 'settingsPanel', 'historyPanel'].forEach((id) => {
+                const el = document.getElementById(id);
+                if (!el) return;
+                // 详情弹窗用 hidden 类控制，侧栏用 show 类控制
+                const open = id === 'modal'
+                    ? !el.classList.contains('hidden')
+                    : el.classList.contains('show');
+                if (open) anyOpen = true;
+                el.setAttribute('aria-hidden', String(!open));
+            });
+
+            if (anyOpen) {
+                if (!lastFocusedElement || !document.contains(lastFocusedElement)) {
+                    lastFocusedElement = document.activeElement;
+                }
+            } else if (lastFocusedElement && document.contains(lastFocusedElement)) {
+                lastFocusedElement.focus({ preventScroll: true });
+                lastFocusedElement = null;
+            }
+        });
+
+        ['modal', 'settingsPanel', 'historyPanel'].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) observer.observe(el, { attributes: true, attributeFilter: ['class'] });
+        });
+
+        if (modal) {
+            modal.setAttribute('aria-hidden', String(modal.classList.contains('hidden')));
+        }
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+    } else {
+        init();
+    }
+})();
