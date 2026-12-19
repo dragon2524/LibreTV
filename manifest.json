@@ -14,13 +14,25 @@
     "apple-mobile-web-app-status-bar-style": "black",
     "icons": [
       {
-        "src": "image/logo-black.png",
-        "sizes": "192x192 512x512",
+        "src": "image/icon-192.png",
+        "sizes": "192x192",
         "type": "image/png",
         "purpose": "any"
       },
       {
-        "src": "image/logo-black.png",
+        "src": "image/icon-512.png",
+        "sizes": "512x512",
+        "type": "image/png",
+        "purpose": "any"
+      },
+      {
+        "src": "image/icon-maskable-192.png",
+        "sizes": "192x192",
+        "type": "image/png",
+        "purpose": "maskable"
+      },
+      {
+        "src": "image/icon-maskable-512.png",
         "sizes": "512x512",
         "type": "image/png",
         "purpose": "maskable"

@@ -86,7 +86,6 @@ let currentEpisodes = [];
 let episodesReversed = false;
 let autoplayEnabled = true; // 默认开启自动连播
 let videoHasEnded = false; // 跟踪视频是否已经自然结束
-let userClickedPosition = null; // 记录用户点击的位置
 let shortcutHintTimeout = null; // 用于控制快捷键提示显示时间
 let adFilteringEnabled = true; // 默认开启广告过滤
 let progressSaveInterval = null; // 定期保存进度的计时器
@@ -104,6 +103,39 @@ function getCustomApiInfo(customApiIndex) {
     return customAPIs[index];
 }
 
+// 等待播放器依赖就绪
+// hls.min.js / artplayer.min.js 以 defer 方式并行下载，正常情况在 DOMContentLoaded 前就绪；
+// 这里显式确认，避免依赖缺失或加载失败时静默白屏。
+function waitForPlayerLibs(timeout = 8000) {
+    return new Promise((resolve, reject) => {
+        const startTime = Date.now();
+        (function check() {
+            if (typeof Artplayer !== 'undefined' && typeof Hls !== 'undefined') {
+                resolve();
+                return;
+            }
+            if (Date.now() - startTime >= timeout) {
+                reject(new Error('播放器依赖加载超时'));
+                return;
+            }
+            setTimeout(check, 50);
+        })();
+    });
+}
+
+function startPlayerPage() {
+    waitForPlayerLibs()
+        .then(() => initializePageContent())
+        .catch((error) => {
+            console.error('播放器依赖加载失败:', error);
+            const loadingEl = document.getElementById('player-loading');
+            if (loadingEl) {
+                loadingEl.innerHTML = '<p class="text-gray-400">播放器资源加载失败，请刷新重试</p>';
+                loadingEl.style.display = 'block';
+            }
+        });
+}
+
 // 页面加载
 document.addEventListener('DOMContentLoaded', function () {
     // 先检查用户是否已通过密码验证
@@ -113,14 +145,14 @@ document.addEventListener('DOMContentLoaded', function () {
         return;
     }
 
-    initializePageContent();
+    startPlayerPage();
 });
 
 // 监听密码验证成功事件
 document.addEventListener('passwordVerified', () => {
     document.getElementById('player-loading').style.display = 'block';
 
-    initializePageContent();
+    startPlayerPage();
 });
 
 // 初始化页面内容
@@ -252,11 +284,6 @@ function initializePageContent() {
 
     // 更新排序按钮状态
     updateOrderButton();
-
-    // 添加对进度条的监听，确保点击准确跳转
-    setTimeout(() => {
-        setupProgressBarPreciseClicks();
-    }, 1000);
 
     // 添加键盘快捷键事件监听
     document.addEventListener('keydown', handleKeyboardShortcuts);
@@ -691,9 +718,6 @@ function initPlayer(videoUrl) {
             }
         }
 
-        // 设置进度条点击监听
-        setupProgressBarPreciseClicks();
-
         // 视频加载成功后，在稍微延迟后将其添加到观看历史
         setTimeout(saveToHistory, 3000);
 
@@ -954,9 +978,6 @@ function playEpisode(index) {
     updateButtonStates();
     renderEpisodes();
 
-    // 重置用户点击位置记录
-    userClickedPosition = null;
-
     // 三秒后保存到历史记录
     setTimeout(() => saveToHistory(), 3000);
 }
@@ -1011,75 +1032,6 @@ function updateOrderButton() {
     if (orderText && orderIcon) {
         orderText.textContent = episodesReversed ? '正序排列' : '倒序排列';
         orderIcon.style.transform = episodesReversed ? 'rotate(180deg)' : '';
-    }
-}
-
-// 设置进度条准确点击处理
-function setupProgressBarPreciseClicks() {
-    // 查找DPlayer的进度条元素
-    const progressBar = document.querySelector('.dplayer-bar-wrap');
-    if (!progressBar || !art || !art.video) return;
-
-    // 移除可能存在的旧事件监听器
-    progressBar.removeEventListener('mousedown', handleProgressBarClick);
-
-    // 添加新的事件监听器
-    progressBar.addEventListener('mousedown', handleProgressBarClick);
-
-    // 在移动端也添加触摸事件支持
-    progressBar.removeEventListener('touchstart', handleProgressBarTouch);
-    progressBar.addEventListener('touchstart', handleProgressBarTouch);
-
-    // 处理进度条点击
-    function handleProgressBarClick(e) {
-        if (!art || !art.video) return;
-
-        // 计算点击位置相对于进度条的比例
-        const rect = e.currentTarget.getBoundingClientRect();
-        const percentage = (e.clientX - rect.left) / rect.width;
-
-        // 计算点击位置对应的视频时间
-        const duration = art.video.duration;
-        let clickTime = percentage * duration;
-
-        // 处理视频接近结尾的情况
-        if (duration - clickTime < 1) {
-            // 如果点击位置非常接近结尾，稍微往前移一点
-            clickTime = Math.min(clickTime, duration - 1.5);
-
-        }
-
-        // 记录用户点击的位置
-        userClickedPosition = clickTime;
-
-        // 阻止默认事件传播，避免DPlayer内部逻辑将视频跳至末尾
-        e.stopPropagation();
-
-        // 直接设置视频时间
-        art.seek(clickTime);
-    }
-
-    // 处理移动端触摸事件
-    function handleProgressBarTouch(e) {
-        if (!art || !art.video || !e.touches[0]) return;
-
-        const touch = e.touches[0];
-        const rect = e.currentTarget.getBoundingClientRect();
-        const percentage = (touch.clientX - rect.left) / rect.width;
-
-        const duration = art.video.duration;
-        let clickTime = percentage * duration;
-
-        // 处理视频接近结尾的情况
-        if (duration - clickTime < 1) {
-            clickTime = Math.min(clickTime, duration - 1.5);
-        }
-
-        // 记录用户点击的位置
-        userClickedPosition = clickTime;
-
-        e.stopPropagation();
-        art.seek(clickTime);
     }
 }
 
@@ -1302,10 +1254,6 @@ function setupLongPressSpeedControl() {
 
         // 只在移动设备上禁用右键
         if (isMobile) {
-            const dplayerMenu = document.querySelector(".dplayer-menu");
-            const dplayerMask = document.querySelector(".dplayer-mask");
-            if (dplayerMenu) dplayerMenu.style.display = "none";
-            if (dplayerMask) dplayerMask.style.display = "none";
             return false;
         }
         return true; // 在桌面设备上允许右键菜单

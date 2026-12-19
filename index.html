@@ -16,7 +16,9 @@
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black">
     
-    <script src="libs/tailwindcss.min.js"></script>
+    <!-- Tailwind 预编译产物（约 31KB），替代 400KB+ 的运行时 CDN；加载失败时由 tailwind-fallback.js 回退 -->
+    <link rel="stylesheet" href="css/tailwind.build.css">
+    <script src="js/tailwind-fallback.js" defer></script>
     <link rel="stylesheet" href="css/styles.css">
     <link rel="stylesheet" href="css/index.css">
 </head>
