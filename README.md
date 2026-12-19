@@ -74,8 +74,10 @@ docker run -d \
   --restart unless-stopped \
   -p 8899:8080 \
   -e PASSWORD=your_password \
-  bestzwei/libretv:latest
+  bestzwei/libretv:202508060117
 ```
+
+> 镜像 tag 与仓库根目录 `VERSION.txt` 对应，升级时请同步修改 tag，避免 `latest` 漂移。
 
 ### Docker Compose
 
@@ -84,20 +86,23 @@ docker run -d \
 ```yaml
 services:
   libretv:
-    image: bestzwei/libretv:latest
+    image: bestzwei/libretv:202508060117
     container_name: libretv
     ports:
       - "8899:8080" # 将内部 8080 端口映射到主机的 8899 端口
     environment:
-      - PASSWORD=${PASSWORD:-111111} # 可将 111111 修改为你想要的密码，默认为 your_password
+      - PASSWORD=${PASSWORD:?请先在 .env 中设置 PASSWORD}
     restart: unless-stopped
 ```
-启动 LibreTV：
+启动 LibreTV（先在当前目录创建 `.env` 并写入 `PASSWORD=你的密码`，未设置时 compose 会直接报错）：
 
 ```bash
+echo "PASSWORD=你的密码" > .env
 docker compose up -d
 ```
 访问 `http://localhost:8899` 即可使用。
+
+> 镜像内置 `HEALTHCHECK`（GET `/`），无需在 compose 中重复声明，`docker compose ps` 会显示 healthy/unhealthy。
 
 ### 本地开发环境
 

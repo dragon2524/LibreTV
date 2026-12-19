@@ -5,4 +5,11 @@ services:
     plan: free
     buildCommand: 'npm install'
     startCommand: 'node server.mjs'
-    autoDeploy: true 
+    healthCheckPath: /
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: '20'
+      # 部署时由 Render 询问填写，不要把密码写进仓库
+      - key: PASSWORD
+        sync: false

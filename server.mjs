@@ -134,8 +134,8 @@ function validateProxyAuth(req) {
   const serverPasswordHash = crypto.createHash('sha256').update(serverPassword).digest('hex');
   
   if (!authHash || authHash !== serverPasswordHash) {
+    // 注意：不要在此处打印服务端或客户端的密码哈希，日志可能被收集
     console.warn('代理请求鉴权失败：密码哈希不匹配');
-    console.warn(`期望: ${serverPasswordHash}, 收到: ${authHash}`);
     return false;
   }
   

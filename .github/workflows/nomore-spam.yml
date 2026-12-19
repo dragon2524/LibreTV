@@ -19,7 +19,7 @@ jobs:
     
     steps:
       - name: Detect and close spam
-        uses: JohnsonRan/nomore-spam@main
+        uses: JohnsonRan/nomore-spam@d29caa66a03c4855849bf7956c2f47b0c3401cd3 # main@2026-12-19
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           ai-base-url: ${{ secrets.AI_BASE_URL }}
