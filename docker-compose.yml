@@ -11,6 +11,12 @@ services:
 #    volumes:
 #      - libretv_data:/app # 不要修改
     restart: unless-stopped
+    # 限制容器日志占用，避免长期运行把宿主机磁盘写满
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     # 镜像内置 HEALTHCHECK（GET /），未覆盖时 docker compose ps 会显示 healthy/unhealthy
 
 #volumes:
