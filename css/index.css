@@ -207,3 +207,41 @@
         grid-template-columns: repeat(4, 1fr);
     }
 }
+
+/* ---------- 可访问性 ---------- */
+/* 键盘导航时显示清晰的焦点框（鼠标点击不显示） */
+:focus-visible {
+    outline: 2px solid #ffffff;
+    outline-offset: 2px;
+}
+
+/* 搜索框自带了 focus:outline-none，这里为纯键盘操作补回可见焦点 */
+#searchInput:focus-visible {
+    outline: 2px solid rgba(255, 255, 255, 0.75);
+    outline-offset: -2px;
+}
+
+/* 仅对读屏可见的文本 */
+.visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+/* 尊重系统「减弱动态效果」设置 */
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
+}

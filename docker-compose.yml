@@ -1,14 +1,27 @@
 services:
   libretv:
-    image: bestzwei/libretv:latest
+    # 固定到 VERSION.txt 对应的版本，升级时同步修改此 tag（避免 latest 漂移导致回滚困难）
+    image: bestzwei/libretv:202508060117
     container_name: libretv
     ports:
       - "8899:8080" # 将内部 8080 端口映射到主机的 8899 端口
     environment:
-      - PASSWORD=${PASSWORD:-your_password} # 可将 your_password 修改为你想要的密码，默认为 your_password
+      # 必须显式提供密码：未设置时 compose 直接报错，而不是回退到弱默认值
+      - PASSWORD=${PASSWORD:?请先在 .env 中设置 PASSWORD}
+      # 可选：独立代理凭据，配置后代理只接受 HMAC 签名；留空则沿用 PASSWORD 哈希
+      - PROXY_TOKEN=${PROXY_TOKEN:-}
+      # 代理签名有效期（秒），需覆盖单集播放时长
+      - PROXY_TOKEN_TTL=${PROXY_TOKEN_TTL:-21600}
 #    volumes:
 #      - libretv_data:/app # 不要修改
     restart: unless-stopped
+    # 限制容器日志占用，避免长期运行把宿主机磁盘写满
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # 镜像内置 HEALTHCHECK（GET /），未覆盖时 docker compose ps 会显示 healthy/unhealthy
 
 #volumes:
 #  libretv_data:

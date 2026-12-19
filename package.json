@@ -8,16 +8,19 @@
   "license": "Apache-2.0",
   "scripts": {
     "dev": "nodemon server.mjs",
-    "start": "node server.mjs"
+    "start": "node server.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "build:css": "tailwindcss -i ./css/tailwind.input.css -o ./css/tailwind.build.css --minify"
   },
   "dependencies": {
-    "axios": "^1.9.0",
+    "axios": "^1.22.0",
     "cors": "^2.8.5",
     "dotenv": "^16.5.0",
     "express": "^5.1.0",
     "node-fetch": "^3.3.2"
   },
   "devDependencies": {
-    "nodemon": "^3.1.10"
+    "nodemon": "^3.1.10",
+    "tailwindcss": "^3.4.17"
   }
 }

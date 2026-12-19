@@ -7,6 +7,9 @@ import fs from 'fs';
 import crypto from 'crypto';
 import dotenv from 'dotenv';
 
+import { validateAuthQuery } from './shared/proxy-core.mjs';
+import { createRateLimiter, getClientIp } from './shared/rate-limit.mjs';
+
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
@@ -15,6 +18,9 @@ const __dirname = path.dirname(__filename);
 const config = {
   port: process.env.PORT || 8080,
   password: process.env.PASSWORD || '',
+  // 独立代理凭据：配置后代理只接受 HMAC 签名，不再接受密码哈希
+  proxyToken: process.env.PROXY_TOKEN || '',
+  proxyTokenTtl: parseInt(process.env.PROXY_TOKEN_TTL || '21600'),
   corsOrigin: process.env.CORS_ORIGIN || '*',
   timeout: parseInt(process.env.REQUEST_TIMEOUT || '5000'),
   maxRetries: parseInt(process.env.MAX_RETRIES || '2'),
@@ -28,6 +34,12 @@ const log = (...args) => {
     console.log('[DEBUG]', ...args);
   }
 };
+
+// 代理限流：同一来源每分钟最多 PROXY_RATE_LIMIT 次（默认 600）
+const proxyRateLimiter = createRateLimiter({
+  limit: parseInt(process.env.PROXY_RATE_LIMIT || '600', 10),
+  windowMs: parseInt(process.env.PROXY_RATE_WINDOW_MS || '60000', 10)
+});
 
 const app = express();
 
@@ -60,6 +72,8 @@ async function renderPage(filePath, password) {
   } else {
     content = content.replace('{{PASSWORD}}', '');
   }
+  // 注入独立代理凭据（为空时前端回退旧版密码哈希鉴权）
+  content = content.replace('"{{PROXY_TOKEN}}"', JSON.stringify(config.proxyToken || ''));
   return content;
 }
 
@@ -118,52 +132,51 @@ function isValidUrl(urlString) {
   }
 }
 
-// 验证代理请求的鉴权
+// 验证代理请求的鉴权（与三套平台入口共用 shared/proxy-core.mjs 的规则）
+// - 配置了 PROXY_TOKEN：要求 token=HMAC(PROXY_TOKEN, `v1:${t}`)，且 t 在有效期内
+// - 未配置：回退旧版 auth=sha256(PASSWORD)，保持向后兼容
 function validateProxyAuth(req) {
-  const authHash = req.query.auth;
-  const timestamp = req.query.t;
-  
-  // 获取服务器端密码哈希
-  const serverPassword = config.password;
-  if (!serverPassword) {
-    console.error('服务器未设置 PASSWORD 环境变量，代理访问被拒绝');
-    return false;
-  }
-  
-  // 使用 crypto 模块计算 SHA-256 哈希
-  const serverPasswordHash = crypto.createHash('sha256').update(serverPassword).digest('hex');
-  
-  if (!authHash || authHash !== serverPasswordHash) {
-    console.warn('代理请求鉴权失败：密码哈希不匹配');
-    console.warn(`期望: ${serverPasswordHash}, 收到: ${authHash}`);
-    return false;
-  }
-  
-  // 验证时间戳（10分钟有效期）
-  if (timestamp) {
-    const now = Date.now();
-    const maxAge = 10 * 60 * 1000; // 10分钟
-    if (now - parseInt(timestamp) > maxAge) {
-      console.warn('代理请求鉴权失败：时间戳过期');
-      return false;
-    }
-  }
-  
-  return true;
+  // req.query 是普通对象，包装成 URLSearchParams 兼容接口
+  const params = {
+    get(name) {
+      const value = req.query[name];
+      if (Array.isArray(value)) return value.length > 0 ? String(value[0]) : null;
+      return value === undefined || value === null ? null : String(value);
+    },
+  };
+
+  return validateAuthQuery(params, {
+    proxyToken: config.proxyToken,
+    proxyTokenTtl: config.proxyTokenTtl,
+    password: config.password,
+  });
 }
 
 app.get('/proxy/:encodedUrl', async (req, res) => {
   try {
+    // 限流放在鉴权之前，先挡住明显的滥用流量
+    const headerIp = getClientIp(req.headers);
+    const clientIp = headerIp !== 'unknown' ? headerIp : req.ip;
+    const rateLimit = proxyRateLimiter.check(clientIp);
+    if (!rateLimit.allowed) {
+      res.setHeader('Retry-After', String(rateLimit.retryAfter));
+      return res.status(429).json({
+        success: false,
+        error: '请求过于频繁，请稍后再试'
+      });
+    }
+
     // 验证鉴权
-    if (!validateProxyAuth(req)) {
+    if (!(await validateProxyAuth(req))) {
       return res.status(401).json({
         success: false,
         error: '代理访问未授权：请检查密码配置或鉴权参数'
       });
     }
 
-    const encodedUrl = req.params.encodedUrl;
-    const targetUrl = decodeURIComponent(encodedUrl);
+    // Express 已对路由参数解码一次，这里不再二次解码，
+    // 否则目标 URL 里自带的 %3A / %2F 等转义会被破坏
+    const targetUrl = req.params.encodedUrl;
 
     // 安全验证
     if (!isValidUrl(targetUrl)) {
@@ -178,17 +191,23 @@ app.get('/proxy/:encodedUrl', async (req, res) => {
     
     const makeRequest = async () => {
       try {
+        // 透传 Range / Accept，支持播放器拖拽与分段请求
+        const upstreamHeaders = { 'User-Agent': config.userAgent };
+        if (req.headers.range) upstreamHeaders.Range = req.headers.range;
+        if (req.headers.accept) upstreamHeaders.Accept = req.headers.accept;
+
         return await axios({
           method: 'get',
           url: targetUrl,
           responseType: 'stream',
           timeout: config.timeout,
-          headers: {
-            'User-Agent': config.userAgent
-          }
+          headers: upstreamHeaders
         });
       } catch (error) {
-        if (retries < maxRetries) {
+        const status = error.response?.status;
+        // 仅对网络错误与 5xx 重试，4xx 属于确定性失败
+        const retryable = !status || status >= 500;
+        if (retryable && retries < maxRetries) {
           retries++;
           log(`重试请求 (${retries}/${maxRetries}): ${targetUrl}`);
           return makeRequest();
@@ -207,7 +226,11 @@ app.get('/proxy/:encodedUrl', async (req, res) => {
     ).split(',');
     
     sensitiveHeaders.forEach(header => delete headers[header]);
+    // axios 默认会解压 gzip/br，content-length 仍是压缩前的长度，必须去掉改用 chunked
+    delete headers['content-length'];
     res.set(headers);
+    // 保留上游状态码（例如 206 Partial Content）
+    res.status(response.status);
 
     // 管道传输响应流
     response.data.pipe(res);

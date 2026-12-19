@@ -583,7 +583,16 @@ async function handleMultipleCustomSearch(searchQuery, customApiUrls) {
         if (requestUrl.pathname.startsWith('/api/')) {
             if (window.isPasswordProtected && window.isPasswordVerified) {
                 if (window.isPasswordProtected() && !window.isPasswordVerified()) {
-                    return;
+                    // 必须返回一个合法的 Response，否则调用方 response.json() 会抛 TypeError
+                    return new Response(JSON.stringify({
+                        code: 401,
+                        msg: '未通过密码验证',
+                    }), {
+                        status: 401,
+                        headers: {
+                            'Content-Type': 'application/json',
+                        },
+                    });
                 }
             }
             try {
