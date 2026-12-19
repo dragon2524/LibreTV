@@ -1,5 +1,9 @@
-async function searchByAPIAndKeyWord(apiId, query) {
+async function searchByAPIAndKeyWord(apiId, query, options = {}) {
+    const externalSignal = options && options.signal ? options.signal : null;
     try {
+        // 已被外部取消则直接返回，避免无谓的代理请求
+        if (externalSignal && externalSignal.aborted) return [];
+
         let apiUrl, apiName, apiBaseUrl;
         
         // 处理自定义API
@@ -22,11 +26,17 @@ async function searchByAPIAndKeyWord(apiId, query) {
         // 添加超时处理
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 15000);
+        // 外部取消（用户发起新搜索）时同步中断当前请求
+        if (externalSignal) {
+            externalSignal.addEventListener('abort', () => controller.abort(), { once: true });
+        }
         
         // 添加鉴权参数到代理URL
         const proxiedUrl = await window.ProxyAuth?.addAuthToProxyUrl ? 
             await window.ProxyAuth.addAuthToProxyUrl(PROXY_URL + encodeURIComponent(apiUrl)) :
             PROXY_URL + encodeURIComponent(apiUrl);
+
+        if (externalSignal && externalSignal.aborted) return [];
         
         const response = await fetch(proxiedUrl, {
             headers: API_CONFIG.search.headers,
@@ -59,7 +69,7 @@ async function searchByAPIAndKeyWord(apiId, query) {
         const pagesToFetch = Math.min(pageCount - 1, API_CONFIG.search.maxPages - 1);
         
         // 如果有额外页数，获取更多页的结果
-        if (pagesToFetch > 0) {
+        if (pagesToFetch > 0 && !(externalSignal && externalSignal.aborted)) {
             const additionalPagePromises = [];
             
             for (let page = 2; page <= pagesToFetch + 1; page++) {
@@ -73,6 +83,9 @@ async function searchByAPIAndKeyWord(apiId, query) {
                     try {
                         const pageController = new AbortController();
                         const pageTimeoutId = setTimeout(() => pageController.abort(), 15000);
+                        if (externalSignal) {
+                            externalSignal.addEventListener('abort', () => pageController.abort(), { once: true });
+                        }
                         
                         // 添加鉴权参数到代理URL
                         const proxiedPageUrl = await window.ProxyAuth?.addAuthToProxyUrl ? 
