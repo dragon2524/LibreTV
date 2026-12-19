@@ -16,6 +16,9 @@ export async function onRequest(context) {
     }
     html = html.replace('window.__ENV__.PASSWORD = "{{PASSWORD}}";', 
       `window.__ENV__.PASSWORD = "${passwordHash}";`);
+
+    // 注入独立代理凭据（未配置时为空字符串，前端回退旧版鉴权）
+    html = html.replace('"{{PROXY_TOKEN}}"', JSON.stringify(env.PROXY_TOKEN || ''));
     
     return new Response(html, {
       headers: response.headers,

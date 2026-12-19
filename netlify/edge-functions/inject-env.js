@@ -38,6 +38,10 @@ export default async (request, context) => {
   const modifiedHtml = originalHtml.replace(
     'window.__ENV__.PASSWORD = "{{PASSWORD}}";',
     `window.__ENV__.PASSWORD = "${passwordHash}"; // SHA-256 hash`
+  ).replace(
+    // 注入独立代理凭据（未配置时为空字符串，前端回退旧版鉴权）
+    '"{{PROXY_TOKEN}}"',
+    JSON.stringify(Netlify.env.get('PROXY_TOKEN') || '')
   );
   
   // Create a new response with the modified HTML

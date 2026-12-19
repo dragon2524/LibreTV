@@ -242,6 +242,8 @@
         // 注入服务器端环境变量 (将由服务器端替换)
         // PASSWORD 变量将在这里被服务器端注入
         window.__ENV__.PASSWORD = "{{PASSWORD}}";
+        // PROXY_TOKEN 用于代理请求 HMAC 签名（未配置时为空字符串，回退旧版鉴权）
+        window.__ENV__.PROXY_TOKEN = "{{PROXY_TOKEN}}";
 
         // 修复 home 跳转
         document.addEventListener('DOMContentLoaded', function() {
